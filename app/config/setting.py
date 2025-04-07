@@ -6,4 +6,10 @@ class Settings(BaseSettings):
     PROJECT_DESCRIPTION: str = "A betting edge API"
     DOCKER_SOCKET: str = "/var/run/docker.sock"
 
+    GAME_ENGINE_IMAGE: str = "kipiiler75/huskyholdem-gengine:latest"
+    RUNNER_IMAGE: str = "kipiiler75/huskyholdem-runner:latest"
+
+    GAME_ENGINE_PORT_START: int = 5000
+    GAME_ENGINE_PORT_END: int = 7000
+
 settings = Settings()

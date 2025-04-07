@@ -1,5 +1,4 @@
 from sqlmodel import SQLModel, Field, create_engine
-from typing import Optional
 from app.models.user import * # Import the User & access token models
 
 DATABASE_URL = "postgresql://user:password@db:5432/mydatabase"

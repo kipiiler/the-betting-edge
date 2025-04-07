@@ -6,3 +6,12 @@ router = APIRouter(prefix="/docker", tags=["docker"])
 async def list_containers():
     docker_service = DockerService()
     return docker_service.get_all_containers_live_status()
+
+
+@router.post("/port")
+async def generate_port():
+    docker_service = DockerService()
+    port = docker_service.generate_random_port()
+
+    docker_service.start_game_server(port)
+    return {"port": port}
