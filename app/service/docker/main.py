@@ -159,7 +159,7 @@ class DockerService:
                 logger.error(f"Failed to start client container.")
                 return False
             
-            self.connnect_container_to_network(settings.GAME_NETWORK_NAME, client_container_name)
+            self.connect_container_to_network(settings.GAME_NETWORK_NAME, client_container_name)
 
             # Execute the command inside the container
             exec_command = f"python main.py -H={host} --port={server_port}"
