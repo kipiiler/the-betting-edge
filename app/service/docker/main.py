@@ -161,6 +161,19 @@ class DockerService:
             logger.error(f"Failed to start client container: {str(e)}")
             return False
         
+    def get_client_score(self, container_name: str) -> int:
+        try:
+            container = self.client.containers.get(container_name)
+            _, output = container.exec_run("python check.py")
+            score = int(output.decode().strip())
+            return score
+        except docker.errors.NotFound:
+            logger.warning(f"Container '{container_name}' not found.")
+            return 0
+        except Exception as e:
+            logger.error(f"Failed to get score from container '{container_name}': {str(e)}")
+            return 0
+        
     def get_game_server_container_name(self, port: int) -> str:
         return f"game_server_{port}"
         
