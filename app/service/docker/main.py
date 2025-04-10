@@ -217,7 +217,7 @@ class DockerService:
         except docker.errors.APIError as e:
             logger.error(f"Failed to create network '{network_name}': {str(e)}")
 
-    def connnect_container_to_network(self, network_name: str, container_name: str) -> None:
+    def connect_container_to_network(self, network_name: str, container_name: str) -> None:
         try:
             network = self.client.networks.get(network_name)
             container = self.client.containers.get(container_name)
