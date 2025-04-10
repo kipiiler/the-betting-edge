@@ -92,6 +92,16 @@ class DockerService:
         except Exception as e:
             logger.error(f"Failed to start container '{name}': {str(e)}")
             return None
+        
+    def clean_container_internal(self, container_name: str) -> None:
+        try:
+            container = self.client.containers.get(container_name)
+            container.exec_run("python cleanup.py")
+            logger.info(f"Container '{container_name}' cleaned up.")
+        except docker.errors.NotFound:
+            logger.warning(f"Container '{container_name}' not found.")
+        except Exception as e:
+            logger.error(f"Failed to clean container '{container_name}': {str(e)}")
 
     def start_game_server(self, port: int) -> bool:
         try:

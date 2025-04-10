@@ -23,3 +23,9 @@ async def generate_port():
     out = docker_service.check_game_container_status(port)
     
     return {"port": port, "status": out.value}
+
+@router.get("/port/{port}")
+async def get_port_status(port: int):
+    docker_service = DockerService()
+    out = docker_service.check_game_container_status(port)
+    return {"port": port, "status": out.value}
