@@ -19,6 +19,14 @@ class User(SQLModel, table=True):
     discord_id: Optional[str] = Field(default=None, nullable=True)
     about: Optional[str] = Field(default=None, nullable=True)
 
+class UserSignup(BaseModel):
+    username: str
+    password: str
+    name: Optional[str] = None
+    github: Optional[str] = None
+    discord_id: Optional[str] = None
+    about: Optional[str] = None
+
 class UserMetadata(BaseModel):
     username: str
     name: Optional[str] = None
