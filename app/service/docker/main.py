@@ -108,10 +108,35 @@ class DockerService:
             
             # Execute the command inside the container
             exec_command = f"python main.py --port={port}"
-            container.exec_run(exec_command)
+            container.exec_run(exec_command, detach=True)
 
             logger.info(f"Game server started on port {port}.")
             return True
         except Exception as e:
             logger.error(f"Failed to start game server: {str(e)}")
+            return False
+        
+    def start_client_container(self, server_port: int, id: str) -> bool:
+        try:
+            container = self._start_container(
+                settings.RUNNER_IMAGE,
+                ports={},
+                name=f"client_container_{server_port}_{id}",
+                environment={
+                    "DOCKER_HOST": settings.DOCKER_SOCKET,
+                },
+            )
+
+            if container is None:
+                logger.error(f"Failed to start client container.")
+                return False
+
+            # Execute the command inside the container
+            exec_command = f"python main.py --port={server_port}"
+            container.exec_run(exec_command, detach=True)
+
+            logger.info(f"Client container started.")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to start client container: {str(e)}")
             return False

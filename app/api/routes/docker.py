@@ -14,4 +14,8 @@ async def generate_port():
     port = docker_service.generate_random_port()
 
     docker_service.start_game_server(port)
+
+    docker_service.start_client_container(port, "client")
+    docker_service.start_client_container(port, "client2")
+    
     return {"port": port}
