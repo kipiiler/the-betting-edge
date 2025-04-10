@@ -119,7 +119,7 @@ class DockerService:
                 logger.error(f"Failed to start game server on port {port}.")
                 return False
             
-            self.connnect_container_to_network(settings.GAME_NETWORK_NAME, f"game_server_{port}")
+            self.connect_container_to_network(settings.GAME_NETWORK_NAME, f"game_server_{port}")
 
             # Execute the command inside the container
             exec_command = f"python main.py --port={port}"
