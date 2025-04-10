@@ -5,6 +5,7 @@ import docker
 import logging
 
 from app.config.setting import settings
+from app.models.game import GameStatus
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,9 @@ class DockerService:
         self.use_ports = set()
         self._port_lock = threading.Lock()
 
-        
+        # create game network
+        self.create_network(settings.GAME_NETWORK_NAME)
+
         # pull game engine image
         self._pull_image(settings.GAME_ENGINE_IMAGE, force=False)
         # pull client image
@@ -106,6 +109,8 @@ class DockerService:
                 logger.error(f"Failed to start game server on port {port}.")
                 return False
             
+            self.connnect_container_to_network(settings.GAME_NETWORK_NAME, f"game_server_{port}")
+
             # Execute the command inside the container
             exec_command = f"python main.py --port={port}"
             container.exec_run(exec_command, detach=True)
@@ -116,7 +121,20 @@ class DockerService:
             logger.error(f"Failed to start game server: {str(e)}")
             return False
         
-    def start_client_container(self, server_port: int, id: str) -> bool:
+    def stop_and_remove_container(self, container_name: str) -> None:
+        try:
+            container = self.client.containers.get(container_name)
+            container.stop()
+            container.remove(force=True)
+            logger.info(f"Container '{container_name}' stopped and removed.")
+        except docker.errors.NotFound:
+            logger.warning(f"Container '{container_name}' not found.")
+        except Exception as e:
+            logger.error(f"Failed to stop and remove container '{container_name}': {str(e)}")
+
+    def start_client_container(self, host: str, server_port: int, id: str) -> bool:
+
+        client_container_name = f"client_container_{server_port}_{id}"
         try:
             container = self._start_container(
                 settings.RUNNER_IMAGE,
@@ -130,9 +148,11 @@ class DockerService:
             if container is None:
                 logger.error(f"Failed to start client container.")
                 return False
+            
+            self.connnect_container_to_network(settings.GAME_NETWORK_NAME, client_container_name)
 
             # Execute the command inside the container
-            exec_command = f"python main.py --port={server_port}"
+            exec_command = f"python main.py -H={host} --port={server_port}"
             container.exec_run(exec_command, detach=True)
 
             logger.info(f"Client container started.")
@@ -140,3 +160,57 @@ class DockerService:
         except Exception as e:
             logger.error(f"Failed to start client container: {str(e)}")
             return False
+        
+    def get_game_server_container_name(self, port: int) -> str:
+        return f"game_server_{port}"
+        
+    def check_game_container_status(self, port: int) -> GameStatus:
+        game_container_name = f"game_server_{port}"
+
+        try:
+            container = self.client.containers.get(game_container_name)
+        except docker.errors.NotFound:
+            return GameStatus.NON_EXISTENT
+        
+        _, output = container.exec_run("python check.py")
+        if GameStatus.NOT_STARTED.value in output.decode():
+            return GameStatus.NOT_STARTED
+        elif GameStatus.IN_PROGRESS.value in output.decode():
+            return GameStatus.IN_PROGRESS
+        elif GameStatus.COMPLETED.value in output.decode():
+            return GameStatus.COMPLETED
+        else:
+            return GameStatus.NON_EXISTENT
+    
+    def create_network(self, network_name: str) -> None:
+        try:
+            existing_networks = self.client.networks.list(names=[network_name])
+            if existing_networks:
+                logger.info(f"Network '{network_name}' already exists.")
+                return
+
+            self.client.networks.create(network_name, driver="bridge")
+            logger.info(f"Network '{network_name}' created.")
+        except docker.errors.APIError as e:
+            logger.error(f"Failed to create network '{network_name}': {str(e)}")
+
+    def connnect_container_to_network(self, network_name: str, container_name: str) -> None:
+        try:
+            network = self.client.networks.get(network_name)
+            container = self.client.containers.get(container_name)
+            network.connect(container)
+            logger.info(f"Container '{container.name}' connected to network '{network_name}'.")
+        except docker.errors.NotFound:
+            logger.error(f"Network '{network_name}' or container not found.")
+        except Exception as e:
+            logger.error(f"Failed to connect container to network '{network_name}': {str(e)}")
+
+    def remove_network(self, network_name: str) -> None:
+        try:
+            network = self.client.networks.get(network_name)
+            network.remove()
+            logger.info(f"Network '{network_name}' removed.")
+        except docker.errors.NotFound:
+            logger.warning(f"Network '{network_name}' not found.")
+        except Exception as e:
+            logger.error(f"Failed to remove network '{network_name}': {str(e)}")

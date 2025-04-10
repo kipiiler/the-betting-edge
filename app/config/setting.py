@@ -12,4 +12,6 @@ class Settings(BaseSettings):
     GAME_ENGINE_PORT_START: int = 5000
     GAME_ENGINE_PORT_END: int = 7000
 
+    GAME_NETWORK_NAME: str = "husky_game_network"
+
 settings = Settings()

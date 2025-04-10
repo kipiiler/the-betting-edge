@@ -15,7 +15,11 @@ async def generate_port():
 
     docker_service.start_game_server(port)
 
-    docker_service.start_client_container(port, "client")
-    docker_service.start_client_container(port, "client2")
+    name = docker_service.get_game_server_container_name(port)
+
+    docker_service.start_client_container(name, port, "client")
+    docker_service.start_client_container(name, port, "client2")
+
+    out = docker_service.check_game_container_status(port)
     
-    return {"port": port}
+    return {"port": port, "status": out.value}
