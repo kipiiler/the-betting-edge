@@ -12,6 +12,7 @@ class AccessToken(SQLModel, table=True):
 class User(SQLModel, table=True):
     username: str = Field(primary_key=True, unique=True, nullable=False)
     password: str = Field(nullable=False)
+    email: str = Field(nullable=False)
     admin: bool = Field(default=False)
     access_tokens: List[AccessToken] = Relationship(back_populates="user", sa_relationship_kwargs={"cascade": "all, delete-orphan"})
     name: Optional[str] = Field(default=None, nullable=True)
@@ -22,10 +23,15 @@ class User(SQLModel, table=True):
 class UserSignup(BaseModel):
     username: str
     password: str
+    email: str
     name: Optional[str] = None
     github: Optional[str] = None
     discord_id: Optional[str] = None
     about: Optional[str] = None
+
+class UserLogin(BaseModel):
+    username: str
+    password: str
 
 class UserMetadata(BaseModel):
     username: str
