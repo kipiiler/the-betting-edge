@@ -1,3 +1,4 @@
+import io
 import random
 import threading
 from typing import Dict
@@ -237,3 +238,23 @@ class DockerService:
             logger.warning(f"Network '{network_name}' not found.")
         except Exception as e:
             logger.error(f"Failed to remove network '{network_name}': {str(e)}")
+
+    def load_file_into_container(self, container_name: str, tarstream: io.BytesIO) -> None:
+        try:
+            container = self.client.containers.get(container_name)
+            container.put_archive("/app", tarstream)
+            logger.info(f"Files loaded into container '{container_name}'.")
+        except docker.errors.NotFound:
+            logger.warning(f"Container '{container_name}' not found.")
+        except Exception as e:
+            logger.error(f"Failed to load files into container '{container_name}': {str(e)}")
+
+    def install_python_package(self, container_name: str) -> None:
+        try:
+            container = self.client.containers.get(container_name)
+            container.exec_run("pip install -r requirements.txt")
+            logger.info(f"Python packages installed in container '{container_name}'.")
+        except docker.errors.NotFound:
+            logger.warning(f"Container '{container_name}' not found.")
+        except Exception as e:
+            logger.error(f"Failed to install packages in container '{container_name}': {str(e)}")
