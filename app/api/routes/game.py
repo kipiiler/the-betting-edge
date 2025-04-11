@@ -1,10 +1,14 @@
+import datetime
 import io
 import tarfile
-from fastapi import APIRouter, Depends, File, UploadFile
+from typing import Tuple
+from fastapi import APIRouter, Depends, File, UploadFile, status
 from app.middleware.auth import require_user
 from app.service.cache.redis import RedisService
 from app.service.docker.main import DockerService
 from app.models.game import GameStatus
+
+from app.config.setting import settings
 
 router = APIRouter(prefix="/sim", tags=["sim"])
 
@@ -19,6 +23,25 @@ def create_tar_from_files(files: dict[str, UploadFile]) -> io.BytesIO:
     tarstream.seek(0)
     return tarstream
 
+def teardown_container(docker_service: DockerService, container_name: str):
+    container = docker_service.client.containers.get(container_name)
+    container.stop()
+    container.remove(force=True)
+
+def check_input_stat(docker_service: DockerService, container_name: str) -> Tuple[bool, str | None]:
+    out = docker_service.install_python_package(container_name)
+    if "error" in out.lower():
+        teardown_container(docker_service, container_name)
+        return (False, out)
+    
+
+    out = docker_service.malform_file_client_check(container_name)
+    if "error" in out.lower():
+        teardown_container(docker_service, container_name)
+        return (False, out)
+    return (True, None)
+
+
 @router.post("/run")
 async def run_test_simulation(
     python_file: UploadFile = File(...), 
@@ -32,11 +55,15 @@ async def run_test_simulation(
         return {"error": "Packages file must be named requirements.txt"}
 
     docker_service = DockerService()
-    port = docker_service.generate_random_port()
-    docker_service.start_game_server(port)
+    current_time = datetime.datetime.now()
+    client_container_name = f"client_test_{current_time.strftime('%Y%m%d%H%M%S')}"
 
-    container_name = docker_service.get_game_server_container_name(port)
-    container = docker_service.client.containers.get(container_name)
+    container = docker_service.client.containers.run(
+        image=settings.RUNNER_IMAGE,
+        name=client_container_name,
+        detach=True,
+        tty=True,
+    )
 
     tarstream = create_tar_from_files({
         "player.py": python_file,
@@ -45,7 +72,12 @@ async def run_test_simulation(
 
     container.put_archive("/app", tarstream)
 
-    return {"message": "Files uploaded and simulation started", "port": port}
+    ok, err = check_input_stat(docker_service, client_container_name)
+
+    if not ok:
+        return {"status_code": status.HTTP_400_BAD_REQUEST, "error": err}
+
+    return {"message": "Files uploaded and simulation started", "container_name": client_container_name, "status_code": status.HTTP_200_OK}
 
 
 
