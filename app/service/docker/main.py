@@ -134,7 +134,7 @@ class DockerService:
             logger.error(f"Failed to clean container '{container_name}': {str(e)}")
             return False
 
-    def start_game_server(self, port: int) -> bool:
+    def start_game_server(self, port: int, sim: bool = False, num_bot=5) -> bool:
         """Start a game server container on the specified port."""
         container_name = self.get_game_server_container_name(port)
         try:
@@ -153,11 +153,14 @@ class DockerService:
             
             self.connect_container_to_network(settings.GAME_NETWORK_NAME, container_name)
 
-            # Execute the command inside the container
-            exec_command = f"python main.py --port={port}"
-            container.exec_run(exec_command, detach=True)
+            if sim:
+                exec_command = f"python main.py --port={port} --sim --players={num_bot + 1}"
+            else:
+                # Execute the command inside the container
+                exec_command = f"python main.py --port={port}"
+                container.exec_run(exec_command, detach=True)
 
-            logger.info(f"Game server started on port {port}.")
+                logger.info(f"Game server started on port {port}.")
             return True
         except Exception as e:
             logger.error(f"Failed to start game server: {str(e)}")

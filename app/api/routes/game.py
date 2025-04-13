@@ -4,6 +4,7 @@ import tarfile
 from typing import Tuple
 from fastapi import APIRouter, Depends, File, UploadFile, status
 from app.middleware.auth import require_user
+from app.models.user import User
 from app.service.cache.redis import RedisService
 from app.service.docker.main import DockerService
 from app.models.game import GameStatus
@@ -46,7 +47,7 @@ def check_input_stat(docker_service: DockerService, container_name: str) -> Tupl
 async def run_test_simulation(
     python_file: UploadFile = File(...), 
     packages_file: UploadFile = File(...),
-    # user = Depends(require_user)
+    user: User = Depends(require_user)
 ):
     if python_file.filename != "player.py":
         return {"error": "Python file must be named player.py"}
@@ -56,11 +57,11 @@ async def run_test_simulation(
 
     docker_service = DockerService()
     current_time = datetime.datetime.now()
-    client_container_name = f"client_test_{current_time.strftime('%Y%m%d%H%M%S')}"
+    client_test_container_name = f"client_test_{current_time.strftime('%Y%m%d%H%M%S')}"
 
     container = docker_service.client.containers.run(
         image=settings.RUNNER_IMAGE,
-        name=client_container_name,
+        name=client_test_container_name,
         detach=True,
         tty=True,
     )
@@ -72,12 +73,23 @@ async def run_test_simulation(
 
     container.put_archive("/app", tarstream)
 
-    ok, err = check_input_stat(docker_service, client_container_name)
+    ok, err = check_input_stat(docker_service, client_test_container_name)
 
     if not ok:
         return {"status_code": status.HTTP_400_BAD_REQUEST, "error": err}
+    
+    teardown_container(docker_service, client_test_container_name)
+    
+    port = docker_service.generate_random_port()
 
-    return {"message": "Files uploaded and simulation started", "container_name": client_container_name, "status_code": status.HTTP_200_OK}
+    game_container_name = f"game_test_{port}"
+
+    docker_service.start_game_server(port)
+
+    username = user.username
+    
+
+    return {"message": "Files uploaded and simulation started", "container_name": game_container_name, "status_code": status.HTTP_200_OK}
 
 
 
