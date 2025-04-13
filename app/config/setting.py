@@ -14,4 +14,6 @@ class Settings(BaseSettings):
 
     GAME_NETWORK_NAME: str = "husky_game_network"
 
+    BOT_NUMBER_PER_GAME_SIMULATION: int = 5
+
 settings = Settings()

@@ -1,15 +1,22 @@
+import io
 import random
 import threading
-from typing import Dict
+from typing import Dict, Optional, Tuple
 import docker
 import logging
+from docker.models.containers import Container
+from docker.errors import ImageNotFound, NotFound, APIError
 
 from app.config.setting import settings
 from app.models.game import GameStatus
 
 logger = logging.getLogger(__name__)
 
+
 class DockerService:
+    """
+    Singleton service for managing Docker containers and networks for game environments.
+    """
     _instance = None
     _lock = threading.Lock()
 
@@ -23,31 +30,39 @@ class DockerService:
     def __init__(self):
         if getattr(self, "_initialized", False):
             return
+        
         self.client = docker.from_env()
         self._initialized = True
         self.use_ports = set()
         self._port_lock = threading.Lock()
 
-        # create game network
-        self.create_network(settings.GAME_NETWORK_NAME)
+        # Initialize environment
+        self._setup_environment()
 
-        # pull game engine image
-        self._pull_image(settings.GAME_ENGINE_IMAGE, force=False)
-        # pull client image
-        self._pull_image(settings.RUNNER_IMAGE, force=False)
+    def _setup_environment(self) -> None:
+        """Initialize Docker environment with required network and images."""
+        try:
+            # Create game network
+            self.create_network(settings.GAME_NETWORK_NAME)
+
+            # Pull required images
+            self._pull_image(settings.GAME_ENGINE_IMAGE)
+            self._pull_image(settings.RUNNER_IMAGE)
+        except Exception as e:
+            logger.error(f"Failed to setup Docker environment: {str(e)}")
+            raise
 
     def get_all_containers_live_status(self) -> Dict[str, str]:
+        """Get the status of all containers."""
         try:
             containers = self.client.containers.list(all=True)
-            return {
-                container.name: container.status
-                for container in containers
-            }
+            return {container.name: container.status for container in containers}
         except Exception as e:
             logger.error(f"Failed to list containers: {str(e)}")
             return {}
         
     def generate_random_port(self) -> int:
+        """Generate and reserve a random port for a game server."""
         with self._port_lock:
             while True:
                 port = random.randint(settings.GAME_ENGINE_PORT_START, settings.GAME_ENGINE_PORT_END)
@@ -56,29 +71,41 @@ class DockerService:
                     return port
 
     def release_port(self, port: int) -> None:
+        """Release a previously reserved port."""
         with self._port_lock:
-            if port in self.use_ports:
-                self.use_ports.remove(port)
-            else:
-                return
+            self.use_ports.discard(port)
         
     def _pull_image(self, image_name: str, force: bool = False) -> None:
-        if force:
-            logger.info(f"Pulling image '{image_name}'...")
-            self.client.images.pull(image_name)
-            return
-
+        """Pull a Docker image if it doesn't exist or if forced."""
         try:
+            if force:
+                logger.info(f"Forcibly pulling image '{image_name}'...")
+                self.client.images.pull(image_name)
+                return
+
             self.client.images.get(image_name)
             logger.info(f"Image '{image_name}' already exists.")
-        except docker.errors.ImageNotFound:
+        except ImageNotFound:
             logger.info(f"Image '{image_name}' not found. Pulling the image...")
             self.client.images.pull(image_name)
         except Exception as e:
             logger.error(f"Failed to pull image '{image_name}': {str(e)}")
+            raise
 
+    def _get_container(self, container_name: str) -> Optional[Container]:
+        """Get a container by name with error handling."""
+        try:
+            return self.client.containers.get(container_name)
+        except NotFound:
+            logger.warning(f"Container '{container_name}' not found.")
+            return None
+        except Exception as e:
+            logger.error(f"Error getting container '{container_name}': {str(e)}")
+            return None
 
-    def _start_container(self, image: str, ports: Dict[str, int], name: str, environment: Dict[str, int]) -> None:
+    def _start_container(self, image: str, ports: Dict[str, int], name: str, 
+                         environment: Dict[str, str]) -> Optional[Container]:
+        """Start a new Docker container with the specified configuration."""
         try:
             container = self.client.containers.run(
                 image,
@@ -93,147 +120,232 @@ class DockerService:
             logger.error(f"Failed to start container '{name}': {str(e)}")
             return None
         
-    def clean_container_internal(self, container_name: str) -> None:
+    def clean_container_internal(self, container_name: str) -> bool:
+        """Run cleanup script inside a container."""
+        container = self._get_container(container_name)
+        if not container:
+            return False
+        
         try:
-            container = self.client.containers.get(container_name)
             container.exec_run("python cleanup.py")
             logger.info(f"Container '{container_name}' cleaned up.")
-        except docker.errors.NotFound:
-            logger.warning(f"Container '{container_name}' not found.")
+            return True
         except Exception as e:
             logger.error(f"Failed to clean container '{container_name}': {str(e)}")
+            return False
 
-    def start_game_server(self, port: int) -> bool:
+    def start_game_server(self, port: int, sim: bool = False, num_bot=5) -> bool:
+        """Start a game server container on the specified port."""
+        container_name = self.get_game_server_container_name(port)
         try:
             container = self._start_container(
                 settings.GAME_ENGINE_IMAGE,
                 ports={f"{port}/tcp": port},
-                name=f"game_server_{port}",
+                name=container_name,
                 environment={
                     "PORT": str(port),
                     "DOCKER_HOST": settings.DOCKER_SOCKET,
                 },
             )
 
-            if container is None:
-                logger.error(f"Failed to start game server on port {port}.")
+            if not container:
                 return False
             
-            self.connect_container_to_network(settings.GAME_NETWORK_NAME, f"game_server_{port}")
+            self.connect_container_to_network(settings.GAME_NETWORK_NAME, container_name)
 
-            # Execute the command inside the container
-            exec_command = f"python main.py --port={port}"
+            if sim:
+                exec_command = f"python main.py --port={port} --sim --players={num_bot + 1}"
+            else:
+                # Execute the command inside the container
+                exec_command = f"python main.py --port={port}"
             container.exec_run(exec_command, detach=True)
-
             logger.info(f"Game server started on port {port}.")
             return True
         except Exception as e:
             logger.error(f"Failed to start game server: {str(e)}")
             return False
         
-    def stop_and_remove_container(self, container_name: str) -> None:
+    def stop_and_remove_container(self, container_name: str) -> bool:
+        """Stop and remove a container by name."""
+        container = self._get_container(container_name)
+        if not container:
+            return False
+        
         try:
-            container = self.client.containers.get(container_name)
             container.stop()
             container.remove(force=True)
             logger.info(f"Container '{container_name}' stopped and removed.")
-        except docker.errors.NotFound:
-            logger.warning(f"Container '{container_name}' not found.")
+            return True
         except Exception as e:
             logger.error(f"Failed to stop and remove container '{container_name}': {str(e)}")
+            return False
 
-    def start_client_container(self, host: str, server_port: int, id: str) -> bool:
-
+    def start_client_container(self, host: str, server_port: int, id: str, sim: bool = False) -> bool:
+        """Start a client container connected to a game server."""
         client_container_name = f"client_container_{server_port}_{id}"
         try:
             container = self._start_container(
                 settings.RUNNER_IMAGE,
                 ports={},
-                name=f"client_container_{server_port}_{id}",
+                name=client_container_name,
                 environment={
                     "DOCKER_HOST": settings.DOCKER_SOCKET,
                 },
             )
 
-            if container is None:
-                logger.error(f"Failed to start client container.")
+            if not container:
                 return False
             
             self.connect_container_to_network(settings.GAME_NETWORK_NAME, client_container_name)
 
             # Execute the command inside the container
-            exec_command = f"python main.py -H={host} --port={server_port}"
+            if sim:
+                exec_command = f"python main.py -H={host} --port={server_port} -s True"
+            else:
+                exec_command = f"python main.py -H={host} --port={server_port}"
             container.exec_run(exec_command, detach=True)
 
-            logger.info(f"Client container started.")
+            logger.info(f"Client container {client_container_name} started.")
             return True
         except Exception as e:
             logger.error(f"Failed to start client container: {str(e)}")
             return False
         
     def get_client_score(self, container_name: str) -> int:
+        """Get the score from a client container."""
+        container = self._get_container(container_name)
+        if not container:
+            return 0
+        
         try:
-            container = self.client.containers.get(container_name)
             _, output = container.exec_run("python check.py")
             score = int(output.decode().strip())
             return score
-        except docker.errors.NotFound:
-            logger.warning(f"Container '{container_name}' not found.")
-            return 0
         except Exception as e:
             logger.error(f"Failed to get score from container '{container_name}': {str(e)}")
             return 0
         
     def get_game_server_container_name(self, port: int) -> str:
+        """Get the container name for a game server on the specified port."""
         return f"game_server_{port}"
         
     def check_game_container_status(self, port: int) -> GameStatus:
-        game_container_name = f"game_server_{port}"
-
-        try:
-            container = self.client.containers.get(game_container_name)
-        except docker.errors.NotFound:
+        """Check the status of a game container."""
+        game_container_name = self.get_game_server_container_name(port)
+        container = self._get_container(game_container_name)
+        if not container:
             return GameStatus.NON_EXISTENT
         
-        _, output = container.exec_run("python check.py")
-        if GameStatus.NOT_STARTED.value in output.decode():
-            return GameStatus.NOT_STARTED
-        elif GameStatus.IN_PROGRESS.value in output.decode():
-            return GameStatus.IN_PROGRESS
-        elif GameStatus.COMPLETED.value in output.decode():
-            return GameStatus.COMPLETED
-        else:
+        try:
+            _, output = container.exec_run("python check.py")
+            status_text = output.decode()
+            
+            if GameStatus.NOT_STARTED.value in status_text:
+                return GameStatus.NOT_STARTED
+            elif GameStatus.IN_PROGRESS.value in status_text:
+                return GameStatus.IN_PROGRESS
+            elif GameStatus.COMPLETED.value in status_text:
+                return GameStatus.COMPLETED
+            else:
+                return GameStatus.NON_EXISTENT
+        except Exception as e:
+            logger.error(f"Failed to check game status for container '{game_container_name}': {str(e)}")
             return GameStatus.NON_EXISTENT
     
-    def create_network(self, network_name: str) -> None:
+    def create_network(self, network_name: str) -> bool:
+        """Create a Docker network if it doesn't exist."""
         try:
             existing_networks = self.client.networks.list(names=[network_name])
             if existing_networks:
                 logger.info(f"Network '{network_name}' already exists.")
-                return
+                return True
 
             self.client.networks.create(network_name, driver="bridge")
             logger.info(f"Network '{network_name}' created.")
-        except docker.errors.APIError as e:
+            return True
+        except APIError as e:
             logger.error(f"Failed to create network '{network_name}': {str(e)}")
+            return False
 
-    def connect_container_to_network(self, network_name: str, container_name: str) -> None:
+    def connect_container_to_network(self, network_name: str, container_name: str) -> bool:
+        """Connect a container to a network."""
         try:
             network = self.client.networks.get(network_name)
             container = self.client.containers.get(container_name)
             network.connect(container)
             logger.info(f"Container '{container.name}' connected to network '{network_name}'.")
-        except docker.errors.NotFound:
+            return True
+        except NotFound:
             logger.error(f"Network '{network_name}' or container not found.")
+            return False
         except Exception as e:
             logger.error(f"Failed to connect container to network '{network_name}': {str(e)}")
+            return False
 
-    def remove_network(self, network_name: str) -> None:
+    def remove_network(self, network_name: str) -> bool:
+        """Remove a Docker network."""
         try:
             network = self.client.networks.get(network_name)
             network.remove()
             logger.info(f"Network '{network_name}' removed.")
-        except docker.errors.NotFound:
+            return True
+        except NotFound:
             logger.warning(f"Network '{network_name}' not found.")
+            return False
         except Exception as e:
             logger.error(f"Failed to remove network '{network_name}': {str(e)}")
+            return False
+
+    def load_file_into_container(self, container_name: str, tarstream: io.BytesIO) -> bool:
+        """Load files from a tar stream into a container."""
+        container = self._get_container(container_name)
+        if not container:
+            return False
+        
+        try:
+            container.put_archive("/app", tarstream)
+            logger.info(f"Files loaded into container '{container_name}'.")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to load files into container '{container_name}': {str(e)}")
+            return False
+
+    def install_python_package(self, container_name: str) -> str:
+        """Install Python packages in a container using requirements.txt."""
+        container = self._get_container(container_name)
+        if not container:
+            return "Container not found"
+        
+        try:
+            exit_code, output = container.exec_run("pip install -r requirements.txt")
+            output_text = output.decode("utf-8")
+            
+            if exit_code == 0:
+                logger.info(f"Python packages installed in container '{container_name}'.")
+                return "success"
+            else:
+                return f"Error: {output_text}"
+        except Exception as e:
+            logger.error(f"Failed to install packages in container '{container_name}': {str(e)}")
+            return f"Error: {str(e)}"
+
+    def malform_file_client_check(self, container_name: str) -> str:
+        """Run validation check on player script in a container."""
+        container = self._get_container(container_name)
+        if not container:
+            return "Container not found"
+        
+        try:
+            exit_code, output = container.exec_run("python play_script.py")
+            output_text = output.decode("utf-8")
+            
+            if exit_code == 0:
+                if "error" in output_text.lower():
+                    return f"Error: {output_text}"
+                logger.info(f"Malform file check executed in container '{container_name}'.")
+                return "success"
+            else:
+                return f"Error: {output_text}"
+        except Exception as e:
+            logger.error(f"Failed to execute malform file check in container '{container_name}': {str(e)}")
+            return f"Error: {str(e)}"
