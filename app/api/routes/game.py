@@ -63,7 +63,6 @@ async def run_test_simulation(
         image=settings.RUNNER_IMAGE,
         name=client_test_container_name,
         detach=True,
-        tty=True,
     )
 
     tarstream = create_tar_from_files({
@@ -84,13 +83,36 @@ async def run_test_simulation(
 
     game_container_name = f"game_test_{port}"
 
-    docker_service.start_game_server(port)
+    docker_service.start_game_server(port, sim=True)
+
+    gamer_server_name = docker_service.get_game_server_container_name(port)
 
     username = user.username
-    
+
+    containers = []
+    for i in range(settings.BOT_NUMBER_PER_GAME_SIMULATION):
+        containers.append(f"client_container_{port}_{username}_bot{i}")
+        docker_service.start_client_container(gamer_server_name, port, f"{username}_bot{i}", sim=True)
+
+    user_bot_container_name = f"client_container_{port}_{username}"
+
+    user_container = docker_service.client.containers.run(
+        image=settings.RUNNER_IMAGE,
+        detach=True,
+        name=user_bot_container_name,
+    )
+
+    user_container.put_archive("/app", tarstream)
+
+    docker_service.connect_container_to_network(
+        settings.GAME_NETWORK_NAME, user_bot_container_name
+    )
+
+    exec_command = f"python main.py -H={gamer_server_name} --port={port} -s True"
+
+    user_container.exec_run(exec_command, detach=True)
+
+    redis_service = RedisService()
+    redis_service.put(port, [gamer_server_name, user_bot_container_name] + containers, expire=3600)
 
     return {"message": "Files uploaded and simulation started", "container_name": game_container_name, "status_code": status.HTTP_200_OK}
-
-
-
-    

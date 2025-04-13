@@ -158,9 +158,8 @@ class DockerService:
             else:
                 # Execute the command inside the container
                 exec_command = f"python main.py --port={port}"
-                container.exec_run(exec_command, detach=True)
-
-                logger.info(f"Game server started on port {port}.")
+            container.exec_run(exec_command, detach=True)
+            logger.info(f"Game server started on port {port}.")
             return True
         except Exception as e:
             logger.error(f"Failed to start game server: {str(e)}")
@@ -181,7 +180,7 @@ class DockerService:
             logger.error(f"Failed to stop and remove container '{container_name}': {str(e)}")
             return False
 
-    def start_client_container(self, host: str, server_port: int, id: str) -> bool:
+    def start_client_container(self, host: str, server_port: int, id: str, sim: bool = False) -> bool:
         """Start a client container connected to a game server."""
         client_container_name = f"client_container_{server_port}_{id}"
         try:
@@ -200,7 +199,10 @@ class DockerService:
             self.connect_container_to_network(settings.GAME_NETWORK_NAME, client_container_name)
 
             # Execute the command inside the container
-            exec_command = f"python main.py -H={host} --port={server_port}"
+            if sim:
+                exec_command = f"python main.py -H={host} --port={server_port} -s True"
+            else:
+                exec_command = f"python main.py -H={host} --port={server_port}"
             container.exec_run(exec_command, detach=True)
 
             logger.info(f"Client container {client_container_name} started.")
