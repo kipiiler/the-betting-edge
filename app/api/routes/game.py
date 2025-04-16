@@ -2,14 +2,23 @@ import datetime
 import io
 import tarfile
 from typing import Tuple
+import uuid
 from fastapi import APIRouter, Depends, File, UploadFile, status
+from sqlmodel import Session
 from app.middleware.auth import require_user
+from app.models.job import Job, JobStatus
 from app.models.user import User
 from app.service.cache.redis import RedisService
 from app.service.docker.main import DockerService
 from app.models.game import GameStatus
 
+
+from app.service.db.postgres import engine
 from app.config.setting import settings
+from app.service.rabbitmq.producer import MQProducer
+
+import base64
+
 
 router = APIRouter(prefix="/sim", tags=["sim"])
 
@@ -41,6 +50,60 @@ def check_input_stat(docker_service: DockerService, container_name: str) -> Tupl
         teardown_container(docker_service, container_name)
         return (False, out)
     return (True, None)
+
+
+@router.post("/async_run")
+async def async_run_test_simulation (
+    python_file: UploadFile = File(...), 
+    packages_file: UploadFile = File(...),
+    user: User = Depends(require_user)
+):
+    if python_file.filename != "player.py":
+        return {"error": "Python file must be named player.py"}
+
+    if packages_file.filename != "requirements.txt":
+        return {"error": "Packages file must be named requirements.txt"}
+
+    job_id = str(uuid.uuid4())
+    with Session(engine) as session:
+        job = Job(
+            id=job_id,
+            username=user.username,
+            status=JobStatus.PENDING,
+        )
+        session.add(job)
+        session.commit()
+        session.refresh(job)
+
+    tarstream = create_tar_from_files({
+        "player.py": python_file,
+        "requirements.txt": packages_file,
+    })
+
+    tar_bytes = tarstream.getvalue()
+    tar_encoded = base64.b64encode(tar_bytes).decode("utf-8")
+
+
+    message_data = {
+        "job_id": job_id,
+        "python_file": python_file.filename,
+        "packages_file": packages_file.filename,
+        "tarstream": tar_encoded,
+        "username": user.username,
+    }
+
+    producer = MQProducer()
+    await producer.send_message("echo_queue", message_data)
+    await producer.close()
+
+    return {
+        "message": "Files uploaded and simulation started",
+        "job_id": job_id,
+        "status_code": status.HTTP_200_OK,
+        "status": "Pending",
+    }
+
+
 
 
 @router.post("/run")

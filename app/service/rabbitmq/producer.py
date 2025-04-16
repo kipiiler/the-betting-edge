@@ -3,8 +3,8 @@ import aio_pika
 from app.config.setting import settings
 
 class MQProducer:
-    def __init__(self, rabbit_url=None):
-        self.rabbit_url = rabbit_url or settings.RABBITMQ_URL
+    def __init__(self, rabbit_url=settings.RABBITMQ_URL):
+        self.rabbit_url = rabbit_url
         self.connection = None
         self.channel = None
 
@@ -42,4 +42,4 @@ class MQProducer:
             routing_key=queue_name
         )
         
-        print(f"Message sent to queue '{queue_name}': {data}")
+        print(f"Message sent to queue '{queue_name}'")

@@ -25,6 +25,7 @@ services:
     depends_on:
       - db
       - redis
+      - rabbit-mq
     networks:
       - backend
 
