@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, File, UploadFile, status
 from sqlmodel import Session
 from app.middleware.auth import require_user
 from app.models.job import Job, JobStatus
+from app.models.rabbit_message import SimulationMessageType
 from app.models.user import User
 from app.service.cache.redis import RedisService
 from app.service.docker.main import DockerService
@@ -90,6 +91,7 @@ async def async_run_test_simulation (
         "packages_file": packages_file.filename,
         "tarstream": tar_encoded,
         "username": user.username,
+        'type': SimulationMessageType.RUN.value,
     }
 
     producer = MQProducer()
