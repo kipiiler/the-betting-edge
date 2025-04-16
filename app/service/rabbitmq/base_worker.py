@@ -3,8 +3,10 @@ import aio_pika
 import asyncio
 import json
 
+from app.config.setting import settings
+
 class MQBaseWorker(ABC):
-    def __init__(self, queue_name: str, name: str, rabbit_url: str = "amqp://guest:guest@rabbit-mq:5672/"):
+    def __init__(self, queue_name: str, name: str, rabbit_url: str = settings.RABBITMQ_URL):
         self.queue_name = queue_name
         self.name = name
         self.rabbit_url = rabbit_url
