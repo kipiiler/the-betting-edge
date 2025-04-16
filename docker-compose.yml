@@ -41,6 +41,7 @@ services:
       - "15672:15672" # RabbitMQ Management UI
       - "5672:5672"   # RabbitMQ default port
     environment:
+      # TODO change this to env variables later
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
     networks:

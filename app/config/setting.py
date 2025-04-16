@@ -16,4 +16,6 @@ class Settings(BaseSettings):
 
     BOT_NUMBER_PER_GAME_SIMULATION: int = 5
 
+    RABBITMQ_URL    : str = "amqp://guest:guest@rabbit-mq:5672/"
+
 settings = Settings()
