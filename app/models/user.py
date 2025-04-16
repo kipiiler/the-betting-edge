@@ -19,6 +19,7 @@ class User(SQLModel, table=True):
     github: Optional[str] = Field(default=None, nullable=True)
     discord_id: Optional[str] = Field(default=None, nullable=True)
     about: Optional[str] = Field(default=None, nullable=True)
+    leaderboard_entries: List["LeaderBoard"] = Relationship(back_populates="user")
 
 class UserSignup(BaseModel):
     username: str
@@ -40,3 +41,5 @@ class UserMetadata(BaseModel):
     discord_id: Optional[str] = None
     about: Optional[str] = None
     admin: bool = False
+
+from app.models.leaderboard import LeaderBoard
