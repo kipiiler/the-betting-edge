@@ -6,6 +6,7 @@ import io
 
 import time
 from typing import Tuple
+import uuid
 
 from sqlmodel import Session
 from app.config.setting import settings
@@ -117,7 +118,8 @@ class SimulationWorker(MQBaseWorker):
 
         docker_service = DockerService()
         current_time = datetime.datetime.now()
-        client_test_container_name = f"client_test_{current_time.strftime('%Y%m%d%H%M%S')}"
+        random_number = uuid.uuid4() # Generate a random number
+        client_test_container_name = f"client_test_{random_number}_{current_time.strftime('%Y%m%d%H%M%S')}"
 
         container = docker_service.client.containers.run(
             image=settings.RUNNER_IMAGE,
