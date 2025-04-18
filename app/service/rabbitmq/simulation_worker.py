@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import datetime
 import io
@@ -15,6 +16,7 @@ from app.service.docker.main import DockerService
 from app.service.rabbitmq.base_worker import MQBaseWorker
 from sqlmodel import select
 
+from concurrent.futures import ThreadPoolExecutor
 
 from app.service.db.postgres import engine
 
@@ -32,9 +34,13 @@ def extract_file_from_tar(tar_file: io.BytesIO, file_name: str) -> bytes:
         return file_obj.read() if file_obj else None
 
 def teardown_container(docker_service: DockerService, container_name: str):
-    container = docker_service.client.containers.get(container_name)
-    container.stop()
-    container.remove(force=True)
+    try:
+        container = docker_service.client.containers.get(container_name)
+        container.stop(timeout=2)
+        container.remove(force=True)
+        print(f"Torn down {container_name}")
+    except Exception as e:
+        print(f"Failed to teardown {container_name}: {e}")
 
 def check_input_stat(docker_service: DockerService, container_name: str) -> Tuple[bool, str | None]:
     out = docker_service.install_python_package(container_name)
@@ -185,14 +191,18 @@ class SimulationWorker(MQBaseWorker):
         end_time = start_time + datetime.timedelta(seconds=settings.GAME_RUN_TIMEOUT)
 
         game_completed = False
-        no_error = True
+        error = False
+
+        print("Running simulation...")
         while datetime.datetime.now() < end_time:
             try:
+                print("Checking game container status...")
                 stat = docker_service.check_game_container_status(port, sim=True)
                 if stat == GameStatus.COMPLETED:
                     score = docker_service.get_client_score(user_bot_container_name)
                     with Session(engine) as session:
                         # update to completed status
+                        print("Game completed successfully.")
                         job.status = JobStatus.FINISHED
                         job.result_data = score
                         session.add(job)
@@ -200,22 +210,24 @@ class SimulationWorker(MQBaseWorker):
                         session.refresh(job)
                     game_completed = True
                     break
-                time.sleep(1)
+                await asyncio.sleep(1) 
             except Exception as e:
                 with Session(engine) as session:
                     # update to failed status
+                    print(f"Error during game execution: {e}")
                     job.status = JobStatus.FAILED
                     job.error_message = str(e)
                     session.add(job)
                     session.commit()
                     session.refresh(job)
-                no_error = False
+                error = True
                 break
-            time.sleep(1)
+            await asyncio.sleep(1) 
 
-        if not game_completed and no_error:
+        if not game_completed and error:
             with Session(engine) as session:
                 # update to timeout status
+                print("Game run timed out.")
                 job.status = JobStatus.FAILED
                 job.error_message = "Game run timed out."
                 session.add(job)
@@ -225,10 +237,18 @@ class SimulationWorker(MQBaseWorker):
         # teardown all containers
         containers.append(user_bot_container_name)
         containers.append(game_server_name)
-        for container in containers:
-            teardown_container(docker_service, container)
+        
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            futures = [executor.submit(teardown_container, docker_service, name) for name in containers]
+            for future in futures:
+                try:
+                    future.result()
+                except Exception as e:
+                    print(f"Error tearing down: {e}")
 
         docker_service.release_port(port) 
+        print(f"Released port {port}")
+        print(f"Simulation task {data['job_id']} completed.")
 
 
 

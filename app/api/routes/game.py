@@ -194,7 +194,7 @@ async def get_job_status(
             job_status=job.status.value,
             message="Job status retrieved successfully",
             status_code=status.HTTP_200_OK,
-            error=None if job.status == JobStatus.FINISHED else job.error,
+            error=None if job.status != JobStatus.FAILED else job.error_message,
             result_data=None if job.status != JobStatus.FINISHED else job.result_data,
         )
 
