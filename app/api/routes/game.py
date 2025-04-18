@@ -53,6 +53,17 @@ def check_input_stat(docker_service: DockerService, container_name: str) -> Tupl
         return (False, out)
     return (True, None)
 
+@router.post("/echo")
+async def test_echo_worker():
+    
+    async def task():
+        producer = MQProducer()
+        await producer.send_message("echo_queue", {"message": "Hello, World!"})
+        await producer.close()
+
+    asyncio.create_task(task())
+    return {"message": "Message sent to echo worker"}
+
 
 @router.post("/async_run")
 async def async_run_test_simulation (

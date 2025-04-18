@@ -48,6 +48,33 @@ services:
     networks:
       - backend
 
+  worker_1:
+    build: .
+    container_name: sim-worker-1
+    command: ["python", "-m", "app.service.rabbitmq.start_echo_worker", "0"]
+    depends_on:
+      - rabbit-mq
+    networks:
+      - backend
+
+  worker_2:
+    build: .
+    container_name: sim-worker-2
+    command: ["python", "-m", "app.service.rabbitmq.start_echo_worker", "1"]
+    depends_on:
+      - rabbit-mq
+    networks:
+      - backend
+
+  worker_3:
+    build: .
+    container_name: sim-worker-3
+    command: ["python", "-m", "app.service.rabbitmq.start_echo_worker", "2"]
+    depends_on:
+      - rabbit-mq
+    networks:
+      - backend
+
 volumes:
   postgres_data:
 

@@ -19,9 +19,9 @@ async def lifespan(app: FastAPI):
     # create echo worker
     tasks = []
     try:
-        for i in range(3):
-            echo_worker = EchoWorker(name=f"echo_worker_{i}")
-            tasks.append(asyncio.create_task(echo_worker.consume()))
+        # for i in range(3):
+        #     echo_worker = EchoWorker(name=f"echo_worker_{i}")
+        #     tasks.append(asyncio.create_task(echo_worker.consume()))
 
         for i in range(3):
             simulation_worker = SimulationWorker(name=f"simulation_worker_{i}")
