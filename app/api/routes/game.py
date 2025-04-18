@@ -1,9 +1,10 @@
+import asyncio
 import datetime
 import io
 import tarfile
 from typing import Tuple
 import uuid
-from fastapi import APIRouter, Depends, File, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, UploadFile, status
 from sqlmodel import Session
 from app.middleware.auth import require_user
 from app.models.job import Job, JobStatus
@@ -81,22 +82,41 @@ async def async_run_test_simulation (
         "requirements.txt": packages_file,
     })
 
-    tar_bytes = tarstream.getvalue()
-    tar_encoded = base64.b64encode(tar_bytes).decode("utf-8")
+    # tar_bytes = tarstream.getvalue()
+    # tar_encoded = base64.b64encode(tar_bytes).decode("utf-8")
 
 
-    message_data = {
-        "job_id": job_id,
-        "python_file": python_file.filename,
-        "packages_file": packages_file.filename,
-        "tarstream": tar_encoded,
-        "username": user.username,
-        'type': SimulationMessageType.RUN.value,
-    }
+    async def encode_and_send(tarstream: io.BytesIO):
+        
+        tar_bytes = tarstream.getvalue()
+        tar_encoded = base64.b64encode(tar_bytes).decode("utf-8")
 
-    producer = MQProducer()
-    await producer.send_message("echo_queue", message_data)
-    await producer.close()
+        producer = MQProducer()
+        await producer.send_message("simulation_queue", {
+            "job_id": job_id,
+            "python_file": python_file.filename,
+            "packages_file": packages_file.filename,
+            "tarstream": tar_encoded,
+            "username": user.username,
+            "type": SimulationMessageType.RUN.value,
+        })
+        await producer.close()
+
+    asyncio.create_task(encode_and_send(tarstream))
+
+
+    # message_data = {
+    #     "job_id": job_id,
+    #     "python_file": python_file.filename,
+    #     "packages_file": packages_file.filename,
+    #     "tarstream": tar_encoded,
+    #     "username": user.username,
+    #     'type': SimulationMessageType.RUN.value,
+    # }
+
+    # producer = MQProducer()
+    # await producer.send_message("simulation_queue", message_data)
+    # await producer.close()
 
     return {
         "message": "Files uploaded and simulation started",

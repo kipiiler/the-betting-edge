@@ -6,6 +6,7 @@ from app.api.endpoints import api_router
 from app.config.setting import settings
 from app.service.db.postgres import create_db_and_tables
 from app.service.rabbitmq.echo_worker import EchoWorker
+from app.service.rabbitmq.simulation_worker import SimulationWorker
 
 
 @asynccontextmanager
@@ -21,6 +22,10 @@ async def lifespan(app: FastAPI):
         for i in range(3):
             echo_worker = EchoWorker(name=f"echo_worker_{i}")
             tasks.append(asyncio.create_task(echo_worker.consume()))
+
+        for i in range(3):
+            simulation_worker = SimulationWorker(name=f"simulation_worker_{i}")
+            tasks.append(asyncio.create_task(simulation_worker.consume()))
     except Exception as e:
         print("FAILED to start echo workers:", e)
 

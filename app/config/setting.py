@@ -20,4 +20,6 @@ class Settings(BaseSettings):
     WORKER_RETRY_COUNT: int = 3
     WORKER_RETRY_DELAY: int = 5  # seconds
 
+    GAME_RUN_TIMEOUT: int = 180  # seconds
+
 settings = Settings()

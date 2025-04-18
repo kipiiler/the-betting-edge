@@ -2,13 +2,21 @@ import base64
 import datetime
 import io
 
-from sqlalchemy import Engine, Tuple
+
+import time
+from typing import Tuple
+
 from sqlmodel import Session
-from app.config.setting import Settings
+from app.config.setting import settings
+from app.models.game import GameStatus
 from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
 from app.service.docker.main import DockerService
 from app.service.rabbitmq.base_worker import MQBaseWorker
+from sqlmodel import select
+
+
+from app.service.db.postgres import engine
 
 def extract_file_from_tar(tar_file: io.BytesIO, file_name: str) -> bytes:
     """
@@ -58,8 +66,10 @@ class SimulationWorker(MQBaseWorker):
 
         message_type = data['type']
 
+        print(f"Message type: {message_type}")
+
         handlers = {
-            SimulationMessageType.Run.value: self._handle_run,
+            SimulationMessageType.RUN.value: self._handle_run,
         }
 
         handler = handlers.get(message_type)
@@ -85,9 +95,9 @@ class SimulationWorker(MQBaseWorker):
         tarstream = io.BytesIO(tar_bytes)
 
         job_id = data["job_id"]
-        with Session(Engine) as session:
+        with Session(engine) as session:
             # Check if the job ID exists in the database
-            job = session.exec(Job.select().where(Job.job_id == job_id)).first()
+            job = session.exec(select(Job).where(Job.id == job_id)).first()
             if not job:
                 print(f"Job ID {job_id} not found in the database.")
                 return
@@ -104,7 +114,7 @@ class SimulationWorker(MQBaseWorker):
         client_test_container_name = f"client_test_{current_time.strftime('%Y%m%d%H%M%S')}"
 
         container = docker_service.client.containers.run(
-            image=Settings.RUNNER_IMAGE,
+            image=settings.RUNNER_IMAGE,
             name=client_test_container_name,
             detach=True,
         )
@@ -114,14 +124,112 @@ class SimulationWorker(MQBaseWorker):
         ok, err = check_input_stat(docker_service, client_test_container_name)
 
         if not ok:
-            with Session(Engine) as session:
+            with Session(engine) as session:
                 # update to failed status
                 job.status = JobStatus.FAILED
                 job.error_message = str(err)
                 session.add(job)
                 session.commit()
                 session.refresh(job)
+                return
 
         teardown_container(docker_service, client_test_container_name)
+
+        # run the simulation
+
+        port = docker_service.generate_random_port()
+
+        docker_service.start_game_server(port, sim=True)
+
+        game_server_name=docker_service.get_game_server_container_name(port)
+
+        username = data["username"]
+
+
+        containers = []
+        for i in range(settings.BOT_NUMBER_PER_GAME_SIMULATION):
+            containers.append(f"client_container_{port}_{username}_bot{i}")
+            docker_service.start_client_container(game_server_name, port, f"{username}_bot{i}", sim=True)
+
+        user_bot_container_name = f"client_container_{port}_{username}"
+
+        user_container = docker_service.client.containers.run(
+            image=settings.RUNNER_IMAGE,
+            detach=True,
+            name=user_bot_container_name,
+        )
+
+        user_container.put_archive("/app", tarstream)
+
+        docker_service.connect_container_to_network(
+            settings.GAME_NETWORK_NAME, user_bot_container_name
+        )
+
+        # install the packages
+        out = docker_service.install_python_package(user_bot_container_name)
+        if "error" in out.lower():
+            with Session(engine) as session:
+                # update to failed status
+                job.status = JobStatus.FAILED
+                job.error_message = str(out)
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+                return
+
+        # excute the player bot
+        exec_command = f"python main.py -H={game_server_name} --port={port} -s True"
+        user_container.exec_run(exec_command, detach=True)
+
+        start_time = datetime.datetime.now()
+        end_time = start_time + datetime.timedelta(seconds=settings.GAME_RUN_TIMEOUT)
+
+        game_completed = False
+        no_error = True
+        while datetime.datetime.now() < end_time:
+            try:
+                stat = docker_service.check_game_container_status(port, sim=True)
+                if stat == GameStatus.COMPLETED:
+                    score = docker_service.get_client_score(user_bot_container_name)
+                    with Session(engine) as session:
+                        # update to completed status
+                        job.status = JobStatus.FINISHED
+                        job.result_data = score
+                        session.add(job)
+                        session.commit()
+                        session.refresh(job)
+                    game_completed = True
+                    break
+                time.sleep(1)
+            except Exception as e:
+                with Session(engine) as session:
+                    # update to failed status
+                    job.status = JobStatus.FAILED
+                    job.error_message = str(e)
+                    session.add(job)
+                    session.commit()
+                    session.refresh(job)
+                no_error = False
+                break
+            time.sleep(1)
+
+        if not game_completed and no_error:
+            with Session(engine) as session:
+                # update to timeout status
+                job.status = JobStatus.FAILED
+                job.error_message = "Game run timed out."
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+
+        # teardown all containers
+        containers.append(user_bot_container_name)
+        containers.append(game_server_name)
+        for container in containers:
+            teardown_container(docker_service, container)
+
+        docker_service.release_port(port) 
+
+
 
         
