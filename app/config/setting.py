@@ -17,5 +17,7 @@ class Settings(BaseSettings):
     BOT_NUMBER_PER_GAME_SIMULATION: int = 5
 
     RABBITMQ_URL    : str = "amqp://guest:guest@rabbit-mq:5672/"
+    WORKER_RETRY_COUNT: int = 3
+    WORKER_RETRY_DELAY: int = 5  # seconds
 
 settings = Settings()
