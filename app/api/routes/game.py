@@ -1,30 +1,84 @@
 import asyncio
+import base64
 import datetime
 import io
 import tarfile
-from typing import Tuple
 import uuid
-from fastapi import APIRouter, BackgroundTasks, Depends, File, UploadFile, status
+from typing import Tuple, Annotated
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    UploadFile,
+    status,
+)
+from pydantic import BaseModel, Field
 from sqlmodel import Session
+
+from app.config.setting import settings
 from app.middleware.auth import require_user
 from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
 from app.models.user import User
-from app.service.cache.redis import RedisService
-from app.service.docker.main import DockerService
-from app.models.game import GameStatus
-
-
 from app.service.db.postgres import engine
-from app.config.setting import settings
+from app.service.docker.main import DockerService
 from app.service.rabbitmq.producer import MQProducer
 
-import base64
+# ──────────────────────────────────────────────────────────────────────────────
+# Schemas used in Swagger / OpenAPI
+# ──────────────────────────────────────────────────────────────────────────────
+
+class MessageResponse(BaseModel):
+    """Generic single‑field message response."""
+    message: str = Field(..., example="Message sent to echo worker")
 
 
-router = APIRouter(prefix="/sim", tags=["sim"])
+class SimulationQueuedResponse(BaseModel):
+    """Returned when a simulation request is accepted and queued."""
+    job_id: str = Field(..., example="9a11ee55-4deb-4889-baa1-1a3cee051a2c")
+    job_status: str = Field("Pending", example="Pending")
+    status_code: int = Field(status.HTTP_200_OK, example=200)
+    message: str = Field(
+        ...,
+        example="Files uploaded and simulation started",
+    )
 
+
+class VerifySuccessResponse(BaseModel):
+    message: str = Field(
+        ...,
+        example="Files uploaded successfully and not malformed",
+    )
+    status_code: int = Field(status.HTTP_200_OK, example=200)
+
+
+class ErrorResponse(BaseModel):
+    """Standard error wrapper used by every endpoint."""
+    error: str
+    status_code: int = Field(status.HTTP_400_BAD_REQUEST, example=400)
+
+class JobStatusResponse(BaseModel):
+    """Returned when a simulation job status is requested."""
+    job_id: str = Field(..., example="9a11ee55-4deb-4889-baa1-1a3cee051a2c")
+    job_status: str = Field("Pending", example="Pending")
+    status_code: int = Field(status.HTTP_200_OK, example=200)
+    message: str = Field(
+        ...,
+        example="Job status retrieved successfully",
+    )
+    error: str | None = Field(None, example=None)
+    result_data: int | None = Field(None, example=None)
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Router
+# ──────────────────────────────────────────────────────────────────────────────
+
+router = APIRouter(prefix="/sim", tags=["Simulation"])
+
+# ───── Helpers ────────────────────────────────────────────────────────────────
 def create_tar_from_files(files: dict[str, UploadFile]) -> io.BytesIO:
+    """Package uploaded files into an in‑memory tar archive."""
     tarstream = io.BytesIO()
     with tarfile.open(fileobj=tarstream, mode="w") as tar:
         for arcname, upload_file in files.items():
@@ -35,180 +89,240 @@ def create_tar_from_files(files: dict[str, UploadFile]) -> io.BytesIO:
     tarstream.seek(0)
     return tarstream
 
+
 def teardown_container(docker_service: DockerService, container_name: str):
+    """Stop & remove a container, ignoring errors."""
     container = docker_service.client.containers.get(container_name)
     container.stop()
     container.remove(force=True)
 
-def check_input_stat(docker_service: DockerService, container_name: str) -> Tuple[bool, str | None]:
+
+def check_input_stat(
+    docker_service: DockerService, container_name: str
+) -> Tuple[bool, str | None]:
+    """Run sanity checks inside the container. Return (ok, msg)."""
     out = docker_service.install_python_package(container_name)
     if "error" in out.lower():
         teardown_container(docker_service, container_name)
-        return (False, out)
-    
+        return False, out
 
     out = docker_service.malform_file_client_check(container_name)
     if "error" in out.lower():
         teardown_container(docker_service, container_name)
-        return (False, out)
-    return (True, None)
+        return False, out
 
-@router.post("/echo")
-async def test_echo_worker():
-    
-    async def task():
+    return True, None
+
+PythonFile = Annotated[
+    UploadFile,
+    File(
+        ...,
+        description='Your bot implementation **must** be named `"player.py"`.',
+        media_type="text/x-python",
+    ),
+]
+
+ReqsFile = Annotated[
+    UploadFile,
+    File(
+        ...,
+        description='Package list **must** be named `"requirements.txt"`.',
+        media_type="text/plain",
+    ),
+]
+
+
+# ───── Endpoints ──────────────────────────────────────────────────────────────
+@router.post(
+    "/echo",
+    summary="Ping the echo worker",
+    response_model=MessageResponse,
+    status_code=status.HTTP_200_OK,
+    responses={500: {"model": ErrorResponse}},
+)
+async def test_echo_worker() -> MessageResponse:
+    """
+    Send a *Hello, World!* message to the RabbitMQ **echo_queue**.
+
+    The worker simply prints the message, verifying the queue/worker plumbing.
+    """
+
+    async def task() -> None:
         producer = MQProducer()
         await producer.send_message("echo_queue", {"message": "Hello, World!"})
         await producer.close()
 
     asyncio.create_task(task())
-    return {"message": "Message sent to echo worker"}
+    return MessageResponse(message="Message sent to echo worker")
 
 
-@router.post("/async_run")
-async def async_run_test_simulation (
-    python_file: UploadFile = File(...), 
-    packages_file: UploadFile = File(...),
-    user: User = Depends(require_user)
+@router.get(
+    "/status/{job_id}",
+    summary="Check the status of a simulation job",
+    response_model=JobStatusResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        400: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+)
+async def get_job_status(
+    job_id: str,
+    user: User = Depends(require_user),
 ):
+    """
+    Check the status of a simulation job.
+    The job must be owned by the current user.
+    """
+
+    with Session(engine) as session:
+        job = session.get(Job, job_id)
+        if not job:
+            return ErrorResponse(
+                error="Job not found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        if job.username != user.username:
+            return ErrorResponse(
+                error="You do not own this job",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        return JobStatusResponse(
+            job_id=job.id,
+            job_status=job.status.value,
+            message="Job status retrieved successfully",
+            status_code=status.HTTP_200_OK,
+            error=None if job.status == JobStatus.FINISHED else job.error,
+            result_data=None if job.status != JobStatus.FINISHED else job.result_data,
+        )
+
+
+@router.post(
+    "/async_run",
+    summary="Submit a simulation job (asynchronous)",
+    response_model=SimulationQueuedResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        400: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+)
+async def async_run_test_simulation(
+    python_file: PythonFile,
+    packages_file: ReqsFile,
+    user: User = Depends(require_user),
+):
+    """
+    Upload `player.py` + `requirements.txt` and queue a simulation run.
+    Check status in `/sim/status/{job_id}`.   
+    """
+    # Filename checks ---------------------------------------------------------
     if python_file.filename != "player.py":
-        return {"error": "Python file must be named player.py"}
+        return ErrorResponse(
+            error="Python file must be named player.py",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
 
     if packages_file.filename != "requirements.txt":
-        return {"error": "Packages file must be named requirements.txt"}
+        return ErrorResponse(
+            error="Packages file must be named requirements.txt",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
 
+    # Create DB job -----------------------------------------------------------
     job_id = str(uuid.uuid4())
     with Session(engine) as session:
-        job = Job(
-            id=job_id,
-            username=user.username,
-            status=JobStatus.PENDING,
-        )
+        job = Job(id=job_id, username=user.username, status=JobStatus.PENDING)
         session.add(job)
         session.commit()
-        session.refresh(job)
 
-    tarstream = create_tar_from_files({
-        "player.py": python_file,
-        "requirements.txt": packages_file,
-    })
+    # Package & enqueue -------------------------------------------------------
+    tarstream = create_tar_from_files(
+        {"player.py": python_file, "requirements.txt": packages_file}
+    )
 
-    # tar_bytes = tarstream.getvalue()
-    # tar_encoded = base64.b64encode(tar_bytes).decode("utf-8")
-
-
-    async def encode_and_send(tarstream: io.BytesIO):
-        
-        tar_bytes = tarstream.getvalue()
-        tar_encoded = base64.b64encode(tar_bytes).decode("utf-8")
-
+    async def encode_and_send(stream: io.BytesIO) -> None:
+        tar_encoded = base64.b64encode(stream.getvalue()).decode("utf-8")
         producer = MQProducer()
-        await producer.send_message("simulation_queue", {
-            "job_id": job_id,
-            "python_file": python_file.filename,
-            "packages_file": packages_file.filename,
-            "tarstream": tar_encoded,
-            "username": user.username,
-            "type": SimulationMessageType.RUN.value,
-        })
+        await producer.send_message(
+            "simulation_queue",
+            {
+                "job_id": job_id,
+                "python_file": python_file.filename,
+                "packages_file": packages_file.filename,
+                "tarstream": tar_encoded,
+                "username": user.username,
+                "type": SimulationMessageType.RUN.value,
+            },
+        )
         await producer.close()
 
     asyncio.create_task(encode_and_send(tarstream))
 
-
-    # message_data = {
-    #     "job_id": job_id,
-    #     "python_file": python_file.filename,
-    #     "packages_file": packages_file.filename,
-    #     "tarstream": tar_encoded,
-    #     "username": user.username,
-    #     'type': SimulationMessageType.RUN.value,
-    # }
-
-    # producer = MQProducer()
-    # await producer.send_message("simulation_queue", message_data)
-    # await producer.close()
-
-    return {
-        "message": "Files uploaded and simulation started",
-        "job_id": job_id,
-        "status_code": status.HTTP_200_OK,
-        "status": "Pending",
-    }
+    return SimulationQueuedResponse(job_id=job_id, message="Files uploaded and simulation started")
 
 
-
-
-@router.post("/run")
+@router.post(
+    "/verify",
+    summary="Dry‑run verification of your submission",
+    response_model=VerifySuccessResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        400: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+)
 async def run_test_simulation(
-    python_file: UploadFile = File(...), 
-    packages_file: UploadFile = File(...),
-    user: User = Depends(require_user)
+    python_file: PythonFile,
+    packages_file: ReqsFile,
+    _: User = Depends(require_user),
 ):
+    """
+    Spin up a disposable container, copy your code inside and run *static
+    checks*:
+
+    1. `pip install -r requirements.txt`  
+    2. Custom malformed‑file checks (`malform_file_client_check`)
+
+    The container is always removed afterwards.  **No simulation is run.**
+    """
+    # Filename checks (reuse same logic as /async_run) ------------------------
     if python_file.filename != "player.py":
-        return {"error": "Python file must be named player.py"}
+        return ErrorResponse(
+            error="Python file must be named player.py",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
 
     if packages_file.filename != "requirements.txt":
-        return {"error": "Packages file must be named requirements.txt"}
+        return ErrorResponse(
+            error="Packages file must be named requirements.txt",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
 
+    # Container bootstrapping -------------------------------------------------
     docker_service = DockerService()
     current_time = datetime.datetime.now()
-    client_test_container_name = f"client_test_{current_time.strftime('%Y%m%d%H%M%S')}"
+    container_name = f"client_test_{current_time:%Y%m%d%H%M%S}"
 
-    container = docker_service.client.containers.run(
+    docker_service.client.containers.run(
         image=settings.RUNNER_IMAGE,
-        name=client_test_container_name,
+        name=container_name,
         detach=True,
     )
 
-    tarstream = create_tar_from_files({
-        "player.py": python_file,
-        "requirements.txt": packages_file,
-    })
+    tarstream = create_tar_from_files(
+        {"player.py": python_file, "requirements.txt": packages_file}
+    )
+    docker_service.client.containers.get(container_name).put_archive("/app", tarstream)
 
-    container.put_archive("/app", tarstream)
-
-    ok, err = check_input_stat(docker_service, client_test_container_name)
+    ok, err = check_input_stat(docker_service, container_name)
 
     if not ok:
-        return {"status_code": status.HTTP_400_BAD_REQUEST, "error": err}
-    
-    teardown_container(docker_service, client_test_container_name)
-    
-    port = docker_service.generate_random_port()
+        return ErrorResponse(error=err, status_code=status.HTTP_400_BAD_REQUEST)
 
-    game_container_name = f"game_test_{port}"
-
-    docker_service.start_game_server(port, sim=True)
-
-    gamer_server_name = docker_service.get_game_server_container_name(port)
-
-    username = user.username
-
-    containers = []
-    for i in range(settings.BOT_NUMBER_PER_GAME_SIMULATION):
-        containers.append(f"client_container_{port}_{username}_bot{i}")
-        docker_service.start_client_container(gamer_server_name, port, f"{username}_bot{i}", sim=True)
-
-    user_bot_container_name = f"client_container_{port}_{username}"
-
-    user_container = docker_service.client.containers.run(
-        image=settings.RUNNER_IMAGE,
-        detach=True,
-        name=user_bot_container_name,
+    teardown_container(docker_service, container_name)
+    return VerifySuccessResponse(
+        message="Files uploaded successfully and not malformed"
     )
-
-    user_container.put_archive("/app", tarstream)
-
-    docker_service.connect_container_to_network(
-        settings.GAME_NETWORK_NAME, user_bot_container_name
-    )
-
-    exec_command = f"python main.py -H={gamer_server_name} --port={port} -s True"
-
-    user_container.exec_run(exec_command, detach=True)
-
-    redis_service = RedisService()
-    redis_service.put(port, [gamer_server_name, user_bot_container_name] + containers, expire=3600)
-
-    return {"message": "Files uploaded and simulation started", "container_name": game_container_name, "status_code": status.HTTP_200_OK}
