@@ -51,7 +51,9 @@ services:
   worker_1:
     build: .
     container_name: sim-worker-1
-    command: ["python", "-m", "app.service.rabbitmq.start_echo_worker", "0"]
+    command: ["python", "-m", "app.service.rabbitmq.start_simulation_worker", "0"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock  
     depends_on:
       - rabbit-mq
     networks:
@@ -60,7 +62,9 @@ services:
   worker_2:
     build: .
     container_name: sim-worker-2
-    command: ["python", "-m", "app.service.rabbitmq.start_echo_worker", "1"]
+    command: ["python", "-m", "app.service.rabbitmq.start_simulation_worker", "1"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock  
     depends_on:
       - rabbit-mq
     networks:
@@ -69,7 +73,9 @@ services:
   worker_3:
     build: .
     container_name: sim-worker-3
-    command: ["python", "-m", "app.service.rabbitmq.start_echo_worker", "2"]
+    command: ["python", "-m", "app.service.rabbitmq.start_simulation_worker", "2"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock  
     depends_on:
       - rabbit-mq
     networks:

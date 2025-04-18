@@ -11,6 +11,10 @@ class MQBaseWorker(ABC):
         self.name = name
         self.rabbit_url = rabbit_url
 
+        self.connection = None
+        self.channel = None
+        self.queue = None
+
     async def connect(self):
         print(f"Connecting to RabbitMQ: {self.rabbit_url}")
         tried = 0
