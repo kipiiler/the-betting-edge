@@ -3,7 +3,7 @@ import argparse
 from app.service.rabbitmq.echo_worker import EchoWorker
 
 async def main(i: int):
-    worker = EchoWorker(name=f"simulation_worker_{i}")
+    worker = EchoWorker(name=f"echo_worker_{i}")
     await worker.consume()
 
 if __name__ == "__main__":
