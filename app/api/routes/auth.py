@@ -109,7 +109,7 @@ async def register(creds: UserSignup):
             admin=False,
             name=creds.name,
             github=creds.github,
-            discord_id=creds.discord_id,
+            discord_username=creds.discord_username,
             about=creds.about,
         )
         db.add(user)
@@ -194,7 +194,7 @@ async def whoami(request: Request):
             username=user.username,
             name=user.name,
             github=user.github,
-            discord_id=user.discord_id,
+            discord_username=user.discord_username,
             about=user.about,
             admin=user.admin,
         )
