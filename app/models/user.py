@@ -1,7 +1,10 @@
-from typing import List, Optional
+from typing import List, Optional, TYPE_CHECKING
 from pydantic import BaseModel
 from sqlmodel import Field, SQLModel, Relationship
 from datetime import datetime
+
+if TYPE_CHECKING:
+    from app.models.job import Job  # Avoid circular import issues
 
 class AccessToken(SQLModel, table=True):
     id: str = Field(primary_key=True, unique=True, nullable=False)
@@ -19,6 +22,7 @@ class User(SQLModel, table=True):
     github: Optional[str] = Field(default=None, nullable=True)
     discord_id: Optional[str] = Field(default=None, nullable=True)
     about: Optional[str] = Field(default=None, nullable=True)
+    jobs: List["Job"] = Relationship(back_populates="user")
 
 class UserSignup(BaseModel):
     username: str

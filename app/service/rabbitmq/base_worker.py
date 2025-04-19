@@ -11,16 +11,24 @@ class MQBaseWorker(ABC):
         self.name = name
         self.rabbit_url = rabbit_url
 
+        self.connection = None
+        self.channel = None
+        self.queue = None
+
     async def connect(self):
         print(f"Connecting to RabbitMQ: {self.rabbit_url}")
-        try:
-            self.connection = await aio_pika.connect_robust(self.rabbit_url)
-            self.channel = await self.connection.channel()
-            self.queue = await self.channel.declare_queue(self.queue_name, durable=True)
-            print(f"Successfully connected to queue: {self.queue_name}")
-        except Exception as e:
-            print(f"Connection error: {e}")
-            raise
+        tried = 0
+        while tried < settings.WORKER_RETRY_COUNT:
+            try:
+                self.connection = await aio_pika.connect_robust(self.rabbit_url)
+                self.channel = await self.connection.channel()
+                self.queue = await self.channel.declare_queue(self.queue_name, durable=True)
+                print(f"Successfully connected to queue: {self.queue_name}")
+                tried = settings.WORKER_RETRY_COUNT  # Exit loop on success
+            except Exception as e:
+                print(f"Connection error: {e}")
+                tried += 1
+                await asyncio.sleep(settings.WORKER_RETRY_DELAY)
 
     async def consume(self):
         await self.connect()

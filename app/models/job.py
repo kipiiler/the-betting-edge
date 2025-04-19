@@ -1,0 +1,37 @@
+from datetime import datetime
+from enum import Enum as PyEnum
+from typing import TYPE_CHECKING, Optional
+
+from sqlmodel import Column, DateTime, Relationship, SQLModel, Field
+from sqlalchemy.sql import func
+from sqlalchemy import Enum
+
+if TYPE_CHECKING:
+    from app.models.user import User 
+
+class JobStatus(str, PyEnum):
+    """
+    Enum for job status.
+    """
+    PENDING = "Pending"
+    RUNNING = "Running"
+    FINISHED = "Finished"
+    FAILED = "Failed"
+
+class Job(SQLModel, table=True):
+    """
+    Job model for storing job information.
+    """
+    id: str = Field(default=None, primary_key=True)
+    username: str = Field(foreign_key="user.username", index=True)
+    status: JobStatus = Field(
+        sa_column=Column(Enum(JobStatus), default=JobStatus.PENDING, nullable=False)
+    )
+    created_at: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    )
+    completed_at: Optional[datetime] = Field(default=None)
+    error_message: Optional[str] = Field(default=None)
+    result_data: Optional[str] = Field(default=None)
+
+    user: Optional["User"] = Relationship(back_populates="jobs")
