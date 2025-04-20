@@ -1,16 +1,76 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlmodel import Session, select
+from pydantic import BaseModel
+from typing import Annotated
 
 from app.middleware.auth import require_admin, require_user
+from app.service.db.postgres import engine
+from app.models.user import User
 
-router =  APIRouter(prefix="/user", tags=["user"])
+router = APIRouter(prefix="/user", tags=["user"])
 
-@router.get("/me")
-def get_my_info(user = Depends(require_user)):
+class UserUpdateRequest(BaseModel):
+    name: str
+    github: str
+    discord_username: str
+    about: str
+
+class BasicResponse(BaseModel):
+    status: int
+    message: str
+
+class UserInfoResponse(BaseModel):
+    username: str
+    admin: bool
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Router
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+@router.get("/me", response_model=UserInfoResponse)
+def get_my_info(user: Annotated[User, Depends(require_user)]):
     return {
         "username": user.username,
         "admin": user.admin
     }
 
-@router.get("/admin-only")
-def dangerous_action(user = Depends(require_admin)):
+@router.get("/admin-only", response_model=dict)
+def dangerous_action(user: Annotated[User, Depends(require_admin)]):
     return {"message": f"Admin action allowed for {user.username}"}
+
+@router.post("/update", response_model=BasicResponse)
+def update_user_info(
+    metadata: UserUpdateRequest,
+    user: Annotated[User, Depends(require_user)]
+):
+    with Session(engine) as db:
+        db_user = db.exec(select(User).where(User.username == user.username)).first()
+        if not db_user:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        db_user.name = metadata.name
+        db_user.github = metadata.github
+        db_user.discord_username = metadata.discord_username
+        db_user.about = metadata.about
+
+        db.add(db_user)
+        db.commit()
+        db.refresh(db_user)
+
+    return {
+        "status": status.HTTP_200_OK,
+        "message": "User information updated successfully"
+    }
+
+@router.get("/all", response_model=list[UserInfoResponse])
+def get_all_users(_: Annotated[User, Depends(require_admin)]):
+    with Session(engine) as db:
+        users = db.exec(select(User)).all()
+
+    return [
+        {
+            "username": user.username,
+            "admin": user.admin
+        } for user in users
+    ]

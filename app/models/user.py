@@ -20,7 +20,7 @@ class User(SQLModel, table=True):
     access_tokens: List[AccessToken] = Relationship(back_populates="user", sa_relationship_kwargs={"cascade": "all, delete-orphan"})
     name: Optional[str] = Field(default=None, nullable=True)
     github: Optional[str] = Field(default=None, nullable=True)
-    discord_id: Optional[str] = Field(default=None, nullable=True)
+    discord_username: Optional[str] = Field(default=None, nullable=True)
     about: Optional[str] = Field(default=None, nullable=True)
     jobs: List["Job"] = Relationship(back_populates="user")
 
@@ -30,7 +30,7 @@ class UserSignup(BaseModel):
     email: str
     name: Optional[str] = None
     github: Optional[str] = None
-    discord_id: Optional[str] = None
+    discord_username: Optional[str] = None
     about: Optional[str] = None
 
 class UserLogin(BaseModel):
@@ -41,6 +41,6 @@ class UserMetadata(BaseModel):
     username: str
     name: Optional[str] = None
     github: Optional[str] = None
-    discord_id: Optional[str] = None
+    discord_username: Optional[str] = None
     about: Optional[str] = None
     admin: bool = False
