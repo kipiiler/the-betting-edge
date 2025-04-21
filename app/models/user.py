@@ -5,6 +5,7 @@ from datetime import datetime
 
 if TYPE_CHECKING:
     from app.models.job import Job  # Avoid circular import issues
+    from app.models.leaderboard import LeaderBoard
 
 class AccessToken(SQLModel, table=True):
     id: str = Field(primary_key=True, unique=True, nullable=False)
@@ -45,5 +46,3 @@ class UserMetadata(BaseModel):
     discord_username: Optional[str] = None
     about: Optional[str] = None
     admin: bool = False
-
-from app.models.leaderboard import LeaderBoard
