@@ -25,12 +25,11 @@ router = APIRouter(prefix="/leaderboard", tags=["leaderboard"])
 @router.post("/add", response_model=AddEntryResponse, status_code=status.HTTP_200_OK)
 def add_leaderboard_entry(score: int, user = Depends(require_user)):
     with Session(engine) as session:
-        new_entry = LeaderBoard(user_id=user.username, score=score)
+        new_entry = LeaderBoard(username=user.username, score=score)
         session.add(new_entry)
         session.commit()
         session.refresh(new_entry)
         return {"message": "Leaderboard entry added", "entry": new_entry, "status_code": status.HTTP_200_OK}
-    
 
 @router.delete("/remove/{entry_id}", response_model=RemoveEntryResponse, status_code=status.HTTP_200_OK)
 def remove_leaderboard_entry(entry_id: str, user = Depends(require_user)):
@@ -38,7 +37,7 @@ def remove_leaderboard_entry(entry_id: str, user = Depends(require_user)):
         entry = session.get(LeaderBoard, entry_id)
         if not entry:
             raise HTTPException(status_code=404, detail="Leaderboard entry not found")
-        if entry.user_id != user.username:
+        if entry.username != user.username:
             raise HTTPException(status_code=403, detail="You can only remove your own entries")
         
         session.delete(entry)
