@@ -180,27 +180,6 @@ async def delete_file(submission_id: str, user = Depends(require_user)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/test")
-async def upload_file(file: UploadFile = File(...)):
-    try:
-        file_bytes = await file.read()
-        file_ext = file.filename.split('.')[-1]
-        dest_name = f"{uuid.uuid4()}.{file_ext}"
-
-        # Upload file to Supabase
-        bucket_service.upload_file_from_bytes(
-            data=file_bytes,
-            dest_name=dest_name,
-            content_type=file.content_type
-        )
-
-        return {
-            "original_name": file.filename,
-            "stored_as": dest_name,
-        }
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/{file_name}")
 async def download_file(file_name: str):
