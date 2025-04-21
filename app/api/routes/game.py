@@ -2,7 +2,6 @@ import asyncio
 import base64
 import datetime
 import io
-import tarfile
 import uuid
 from typing import Tuple, Annotated
 
@@ -24,6 +23,8 @@ from app.models.user import User
 from app.service.db.postgres import engine
 from app.service.docker.main import DockerService
 from app.service.rabbitmq.producer import MQProducer
+
+from app.utils.file import create_tar_from_files
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Schemas used in Swagger / OpenAPI
@@ -75,19 +76,6 @@ class JobStatusResponse(BaseModel):
 # ──────────────────────────────────────────────────────────────────────────────
 
 router = APIRouter(prefix="/sim", tags=["Simulation"])
-
-# ───── Helpers ────────────────────────────────────────────────────────────────
-def create_tar_from_files(files: dict[str, UploadFile]) -> io.BytesIO:
-    """Package uploaded files into an in‑memory tar archive."""
-    tarstream = io.BytesIO()
-    with tarfile.open(fileobj=tarstream, mode="w") as tar:
-        for arcname, upload_file in files.items():
-            file_data = upload_file.file.read()
-            tarinfo = tarfile.TarInfo(name=arcname)
-            tarinfo.size = len(file_data)
-            tar.addfile(tarinfo, io.BytesIO(file_data))
-    tarstream.seek(0)
-    return tarstream
 
 
 def teardown_container(docker_service: DockerService, container_name: str):

@@ -21,19 +21,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 from app.service.db.postgres import engine
 
-def extract_file_from_tar(tar_file: io.BytesIO, file_name: str) -> bytes:
-    """
-    Extract a specific file from a tar archive.
-    :param tar_file: A BytesIO object containing the tar archive.
-    :param file_name: The name of the file to extract.
-    :return: The contents of the extracted file as bytes.
-    """
-    import tarfile
-    with tarfile.open(fileobj=tar_file, mode='r') as tar:
-        member = tar.getmember(file_name)
-        file_obj = tar.extractfile(member)
-        return file_obj.read() if file_obj else None
-
 def teardown_container(docker_service: DockerService, container_name: str):
     try:
         container = docker_service.client.containers.get(container_name)
