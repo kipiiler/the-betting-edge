@@ -11,12 +11,6 @@ def clone_bytes(file: io.BytesIO) -> io.BytesIO:
     file.seek(0)
     return io.BytesIO(file.read())
 
-def teardown_container(docker_service: DockerService, container_name: str):
-    """Stop & remove a container, ignoring errors."""
-    container = docker_service.client.containers.get(container_name)
-    container.stop()
-    container.remove(force=True)
-
 
 def extract_file_from_tar(tar_file: io.BytesIO) -> dict[str, bytes]:
     """
@@ -52,12 +46,12 @@ def check_input_stat(
     """Run sanity checks inside the container. Return (ok, msg)."""
     out = docker_service.install_python_package(container_name)
     if "error" in out.lower():
-        teardown_container(docker_service, container_name)
+        docker_service.stop_and_remove_container(container_name)
         return False, out
 
     out = docker_service.malform_file_client_check(container_name)
     if "error" in out.lower():
-        teardown_container(docker_service, container_name)
+        docker_service.stop_and_remove_container(container_name)
         return False, out
 
     return True, None

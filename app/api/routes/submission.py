@@ -13,7 +13,7 @@ from sqlmodel import select
 from app.service.db.postgres import engine
 from app.service.docker.main import DockerService
 from app.config.setting import settings
-from app.utils.file import check_input_stat, clone_bytes, create_tar_from_files, extract_file_from_tar, teardown_container
+from app.utils.file import check_input_stat, clone_bytes, create_tar_from_files, extract_file_from_tar
 
 load_dotenv()
 

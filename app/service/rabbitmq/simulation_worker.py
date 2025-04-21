@@ -20,29 +20,7 @@ from sqlmodel import select
 from concurrent.futures import ThreadPoolExecutor
 
 from app.service.db.postgres import engine
-from app.utils.file import clone_bytes
-
-def teardown_container(docker_service: DockerService, container_name: str):
-    try:
-        container = docker_service.client.containers.get(container_name)
-        container.stop(timeout=2)
-        container.remove(force=True)
-        print(f"Torn down {container_name}")
-    except Exception as e:
-        print(f"Failed to teardown {container_name}: {e}")
-
-def check_input_stat(docker_service: DockerService, container_name: str) -> Tuple[bool, str | None]:
-    out = docker_service.install_python_package(container_name)
-    if "error" in out.lower():
-        teardown_container(docker_service, container_name)
-        return (False, out)
-    
-
-    out = docker_service.malform_file_client_check(container_name)
-    if "error" in out.lower():
-        teardown_container(docker_service, container_name)
-        return (False, out)
-    return (True, None)
+from app.utils.file import check_input_stat, clone_bytes
 
 class SimulationWorker(MQBaseWorker):
     """
@@ -131,7 +109,7 @@ class SimulationWorker(MQBaseWorker):
                 session.refresh(job)
                 return
 
-        teardown_container(docker_service, client_test_container_name)
+        docker_service.stop_and_remove_container(client_test_container_name)
 
         # run the simulation
 
@@ -231,7 +209,7 @@ class SimulationWorker(MQBaseWorker):
         containers.append(game_server_name)
         
         with ThreadPoolExecutor(max_workers=5) as executor:
-            futures = [executor.submit(teardown_container, docker_service, name) for name in containers]
+            futures = [executor.submit(docker_service.stop_and_remove_container, name) for name in containers]
             for future in futures:
                 try:
                     future.result()
