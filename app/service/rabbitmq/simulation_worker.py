@@ -20,6 +20,7 @@ from sqlmodel import select
 from concurrent.futures import ThreadPoolExecutor
 
 from app.service.db.postgres import engine
+from app.utils.file import clone_bytes
 
 def teardown_container(docker_service: DockerService, container_name: str):
     try:
@@ -88,6 +89,8 @@ class SimulationWorker(MQBaseWorker):
         tar_bytes = base64.b64decode(tar_encoded)
         tarstream = io.BytesIO(tar_bytes)
 
+        tarstream_clone = clone_bytes(tarstream)
+
         job_id = data["job_id"]
         with Session(engine) as session:
             # Check if the job ID exists in the database
@@ -154,7 +157,7 @@ class SimulationWorker(MQBaseWorker):
             name=user_bot_container_name,
         )
 
-        user_container.put_archive("/app", tarstream)
+        user_container.put_archive("/app", tarstream_clone)
 
         docker_service.connect_container_to_network(
             settings.GAME_NETWORK_NAME, user_bot_container_name
