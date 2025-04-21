@@ -1,0 +1,193 @@
+import os
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status
+from sqlmodel import Session
+from app.api.routes.auth import ErrorResponse
+from app.middleware.auth import require_user
+from app.models.submission import Submission
+from app.models.user import User
+from app.service.db.supabase import SupabaseBucketService
+import uuid
+from dotenv import load_dotenv
+
+from sqlmodel import select
+from app.service.db.postgres import engine
+from app.service.docker.main import DockerService
+from app.config.setting import settings
+from app.utils.file import check_input_stat, clone_bytes, create_tar_from_files, extract_file_from_tar
+
+load_dotenv()
+
+router = APIRouter(prefix="/upload", tags=["upload"])
+
+SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET")
+
+bucket_service = SupabaseBucketService(SUPABASE_BUCKET)  # Your Supabase bucket name
+
+@router.post("/")
+async def upload_file(
+    python_file: UploadFile = File(...),
+    packages_file: UploadFile = File(...),
+    user : User = Depends(require_user),
+):
+    # Filename checks (reuse same logic as /async_run) ------------------------
+    if python_file.filename != "player.py":
+        return ErrorResponse(
+            error="Python file must be named player.py",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if packages_file.filename != "requirements.txt":
+        return ErrorResponse(
+            error="Packages file must be named requirements.txt",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    
+    # Check if user past the limit of 5 files in our db
+    with Session(engine) as session:
+        results = session.exec(select(Submission).where(Submission.username == user.username)).all()
+        if len(results) >= 5:
+            return ErrorResponse(
+                error="You have reached the limit of 5 submissions, please delete one to upload a new one",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        
+
+    # Run dry run of the file to check for errors ------------------------
+    docker_service = DockerService()
+    submission_id = uuid.uuid4()
+    container_name = f"client_test_{submission_id}"
+
+    docker_service.client.containers.run(
+        image=settings.RUNNER_IMAGE,
+        name=container_name,
+        detach=True,
+    )
+
+    tarstream = create_tar_from_files(
+        {"player.py": python_file, "requirements.txt": packages_file}
+    )
+
+    # create a clone to use later
+    tarstream_clone = clone_bytes(tarstream)
+
+    docker_service.client.containers.get(container_name).put_archive("/app", tarstream)
+
+    ok, err = check_input_stat(docker_service, container_name)
+
+    if not ok:
+        return ErrorResponse(error=err, status_code=status.HTTP_400_BAD_REQUEST)
+    
+
+    docker_service.stop_and_remove_container(container_name)
+    
+    # Upload files to Supabase --------------------------------------------
+    python_file_ext = python_file.filename.split(".")[-1]
+    packages_file_ext = packages_file.filename.split(".")[-1]
+
+    dest_name = f"{uuid.uuid4()}.{python_file_ext}"
+    dest_name2 = f"{uuid.uuid4()}.{packages_file_ext}"
+
+    # untar the files to get the content
+    files = extract_file_from_tar(tarstream_clone)
+
+    python_file_bytes = files["player.py"]
+    packages_file_bytes = files["requirements.txt"]
+
+    try:
+        bucket_service.upload_file_from_bytes(
+            data=python_file_bytes,
+            dest_name=dest_name,
+            content_type=python_file.content_type,
+        )
+
+        bucket_service.upload_file_from_bytes(
+            data=packages_file_bytes,
+            dest_name=dest_name2,
+            content_type=packages_file.content_type,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    
+    # Save submission to DB --------------------------------------------
+    with Session(engine) as session:
+        submission = Submission(
+            id=str(submission_id),
+            username=user.username,
+            player_file=dest_name,
+            package_file=dest_name2,
+        )
+        session.add(submission)
+        session.commit()
+        session.refresh(submission)
+        session.close()
+
+    return {
+        "submission_id": str(submission_id),
+        "message": "Uploaded files successfully",
+        "python_file": python_file.filename,
+        "stored_as": f"{dest_name}",
+        "packages_file": packages_file.filename,
+        "stored_as2": f"{dest_name2}",
+        "status": 200,
+    }
+
+@router.get("/list")
+async def list_files(user = Depends(require_user)):
+    try:
+        with Session(engine) as session:
+            results = session.exec(select(Submission).where(Submission.username == user.username)).all()
+            if not results:
+                return {
+                    "message": "No files found",
+                    "files": [],
+                }
+            files = [{"id": result.id, "player_file": result.player_file, "package_file": result.package_file} for result in results]
+            return {
+                "message": "Files found",
+                "files": files,
+            }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    
+@router.delete("/delete/{submission_id}")
+async def delete_file(submission_id: str, user = Depends(require_user)):
+    try:
+        with Session(engine) as session:
+            # Check if submission exists and belongs to the user
+
+            submission = session.exec(select(Submission).where(Submission.id == submission_id)).first()
+            if not submission:
+                return {
+                    "message": "File not found",
+                }
+            if submission.username != user.username:
+                return {
+                    "message": "You are not allowed to delete this file",
+                }
+            
+            # delete the files from supabase
+            bucket_service.delete_file(submission.player_file)
+            bucket_service.delete_file(submission.package_file)
+
+            # delete the submission from the db
+            session.delete(submission)
+            session.commit()
+            session.close()
+            return {
+                "message": "File deleted successfully",
+            }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{file_name}")
+async def download_file(file_name: str):
+    try:
+        file_data = bucket_service.download_file(file_name)
+        return {
+            "file_name": file_name,
+            "file_data": file_data
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

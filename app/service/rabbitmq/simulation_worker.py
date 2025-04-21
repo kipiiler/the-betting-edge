@@ -20,41 +20,7 @@ from sqlmodel import select
 from concurrent.futures import ThreadPoolExecutor
 
 from app.service.db.postgres import engine
-
-def extract_file_from_tar(tar_file: io.BytesIO, file_name: str) -> bytes:
-    """
-    Extract a specific file from a tar archive.
-    :param tar_file: A BytesIO object containing the tar archive.
-    :param file_name: The name of the file to extract.
-    :return: The contents of the extracted file as bytes.
-    """
-    import tarfile
-    with tarfile.open(fileobj=tar_file, mode='r') as tar:
-        member = tar.getmember(file_name)
-        file_obj = tar.extractfile(member)
-        return file_obj.read() if file_obj else None
-
-def teardown_container(docker_service: DockerService, container_name: str):
-    try:
-        container = docker_service.client.containers.get(container_name)
-        container.stop(timeout=2)
-        container.remove(force=True)
-        print(f"Torn down {container_name}")
-    except Exception as e:
-        print(f"Failed to teardown {container_name}: {e}")
-
-def check_input_stat(docker_service: DockerService, container_name: str) -> Tuple[bool, str | None]:
-    out = docker_service.install_python_package(container_name)
-    if "error" in out.lower():
-        teardown_container(docker_service, container_name)
-        return (False, out)
-    
-
-    out = docker_service.malform_file_client_check(container_name)
-    if "error" in out.lower():
-        teardown_container(docker_service, container_name)
-        return (False, out)
-    return (True, None)
+from app.utils.file import check_input_stat, clone_bytes
 
 class SimulationWorker(MQBaseWorker):
     """
@@ -101,6 +67,8 @@ class SimulationWorker(MQBaseWorker):
         tar_bytes = base64.b64decode(tar_encoded)
         tarstream = io.BytesIO(tar_bytes)
 
+        tarstream_clone = clone_bytes(tarstream)
+
         job_id = data["job_id"]
         with Session(engine) as session:
             # Check if the job ID exists in the database
@@ -141,7 +109,7 @@ class SimulationWorker(MQBaseWorker):
                 session.refresh(job)
                 return
 
-        teardown_container(docker_service, client_test_container_name)
+        docker_service.stop_and_remove_container(client_test_container_name)
 
         # run the simulation
 
@@ -167,7 +135,7 @@ class SimulationWorker(MQBaseWorker):
             name=user_bot_container_name,
         )
 
-        user_container.put_archive("/app", tarstream)
+        user_container.put_archive("/app", tarstream_clone)
 
         docker_service.connect_container_to_network(
             settings.GAME_NETWORK_NAME, user_bot_container_name
@@ -241,7 +209,7 @@ class SimulationWorker(MQBaseWorker):
         containers.append(game_server_name)
         
         with ThreadPoolExecutor(max_workers=5) as executor:
-            futures = [executor.submit(teardown_container, docker_service, name) for name in containers]
+            futures = [executor.submit(docker_service.stop_and_remove_container, name) for name in containers]
             for future in futures:
                 try:
                     future.result()
