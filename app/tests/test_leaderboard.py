@@ -34,7 +34,7 @@ def test_add_remove_leaderboard_entry():
     assert response.status_code == 200
     entry = response.json()["entry"]
     entry_id = entry["id"]
-    assert entry["user_id"] == username1
+    assert entry["username"] == username1
     assert entry["score"] == score
 
     response = client.delete(f"/leaderboard/remove/{entry_id}", headers={"Authorization": f"Bearer {token2}"})
@@ -71,7 +71,7 @@ def test_get_top_n():
     assert response.status_code == 200
     top_entries = response.json()
     assert len(top_entries) == 2
-    assert top_entries[0]["user_id"] == username1
+    assert top_entries[0]["username"] == username1
     assert top_entries[0]["score"] == 150
-    assert top_entries[1]["user_id"] == username2
+    assert top_entries[1]["username"] == username2
     assert top_entries[1]["score"] == 120
