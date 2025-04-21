@@ -229,15 +229,18 @@ class DockerService:
         """Get the container name for a game server on the specified port."""
         return f"game_server_{port}"
         
-    def check_game_container_status(self, port: int) -> GameStatus:
+    def check_game_container_status(self, port: int, sim=False) -> GameStatus:
         """Check the status of a game container."""
         game_container_name = self.get_game_server_container_name(port)
         container = self._get_container(game_container_name)
+
+        sim_arg = "--sim" if sim else ""
+
         if not container:
             return GameStatus.NON_EXISTENT
         
         try:
-            _, output = container.exec_run("python check.py")
+            _, output = container.exec_run("python check.py " + sim_arg)
             status_text = output.decode()
             
             if GameStatus.NOT_STARTED.value in status_text:
