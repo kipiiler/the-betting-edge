@@ -11,4 +11,8 @@ class LeaderBoard(SQLModel, table=True):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True, unique=True, nullable=False)
     user: Optional["User"] = Relationship(back_populates="leaderboard_entries")
 
+class LeaderBoardTopEntry(BaseModel):
+    user_id: str
+    score: int
+
 from app.models.user import User
