@@ -5,6 +5,7 @@ from datetime import datetime
 
 if TYPE_CHECKING:
     from app.models.job import Job  # Avoid circular import issues
+    from app.models.submission import Submission  # Avoid circular import issues
 
 class AccessToken(SQLModel, table=True):
     id: str = Field(primary_key=True, unique=True, nullable=False)
@@ -23,6 +24,7 @@ class User(SQLModel, table=True):
     discord_username: Optional[str] = Field(default=None, nullable=True)
     about: Optional[str] = Field(default=None, nullable=True)
     jobs: List["Job"] = Relationship(back_populates="user")
+    submissions: List["Submission"] = Relationship(back_populates="user")
 
 class UserSignup(BaseModel):
     username: str

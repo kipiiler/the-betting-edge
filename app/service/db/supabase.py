@@ -4,6 +4,8 @@ from supabase import create_client, Client
 from pathlib import Path
 from dotenv import load_dotenv
 
+load_dotenv()
+
 
 class SupabaseClientSingleton:
     _client: Client = None
@@ -25,8 +27,37 @@ class SupabaseBucketService:
     to upload files to a specified bucket, either from a file path or directly from bytes.
     """
     def __init__(self, bucket_name: str):
+        print("Initializing SupabaseBucketService with bucket:", bucket_name)
         self.bucket_name = bucket_name
         self.bucket = SupabaseClientSingleton.get_client().storage.from_(bucket_name)
+
+    def delete_file(self, file_path: str) -> None:
+        """
+        Delete a file from the bucket.
+        
+        Args:
+            file_path: Path to the file within the bucket
+        """
+        try:
+            self.bucket.remove([file_path])
+        except Exception as e:
+            raise RuntimeError(f"Failed to delete file: {str(e)}")
+
+    def download_file(self, file_path: str) -> bytes:
+        """
+        Download a file from the bucket as bytes.
+        
+        Args:
+            file_path: Path to the file within the bucket
+            
+        Returns:
+            The file contents as bytes
+        """
+        try:
+            file_data = self.bucket.download(file_path)
+            return file_data
+        except Exception as e:
+            raise RuntimeError(f"Failed to download file: {str(e)}")
 
 
     def upload_file_from_path(self, file_path: Union[str, Path], dest_name: str) -> dict:
@@ -44,6 +75,4 @@ class SupabaseBucketService:
 
     def _upload(self, dest_name: str, data: bytes, content_type: str = "application/octet-stream") -> dict:
         response = self.bucket.upload(dest_name, data, {"content-type": content_type})
-        if "error" in response and response["error"]:
-            raise RuntimeError(f"Upload failed: {response['error']['message']}")
         return response
