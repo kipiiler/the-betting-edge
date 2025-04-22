@@ -1,15 +1,17 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlmodel import Session, select
-from app.models.leaderboard import LeaderBoard, LeaderBoardTopEntry, AddEntryResponse
+from app.models.leaderboard import LeaderBoard, LeaderBoardTopEntry
+from app.models.user import User
 from app.service.db.postgres import engine
-from app.middleware.auth import require_user
+from app.middleware.auth import require_user, require_admin
 from typing import List
 
 class AddEntryResponse(BaseModel):
     message: str
     entry: LeaderBoard
     status_code: int
+    username: str
 
 class RemoveEntryResponse(BaseModel):
     message: str
@@ -23,7 +25,17 @@ class TopNResponse(BaseModel):
 router = APIRouter(prefix="/leaderboard", tags=["leaderboard"])
 
 @router.post("/add", response_model=AddEntryResponse, status_code=status.HTTP_200_OK)
-def add_leaderboard_entry(score: int, user = Depends(require_user)):
+def add_leaderboard_entry(score: int, 
+                          _ = Depends(require_admin)):
+    
+    # check if the username is valid
+    with Session(engine) as session:
+        query = select(User).where(User.username == user.username)
+        user = session.exec(query).first()
+
+        if not user:
+            raise HTTPException(status_code=400, detail="Invalid username")
+
     with Session(engine) as session:
         new_entry = LeaderBoard(username=user.username, score=score)
         session.add(new_entry)
@@ -47,15 +59,9 @@ def remove_leaderboard_entry(entry_id: str, user = Depends(require_user)):
 @router.get("/top/{n}", response_model=TopNResponse, status_code=status.HTTP_200_OK)
 def get_top_n(n: int):
     with Session(engine) as session:
-        query = select(LeaderBoard)
-        all_entries = session.exec(query).all()
+        query = select(LeaderBoard).order_by(LeaderBoard.score.desc()).limit(n)
+        top_n_entries = session.exec(query).all()
         
-        user_scores = {}
-        for entry in all_entries:
-            if entry.username not in user_scores or entry.score > user_scores[entry.username].score:
-                user_scores[entry.username] = entry
-        top_entries = [LeaderBoardTopEntry(entry.username, entry.score) for entry in user_scores.values()]
-        top_entries.sort(key=lambda x: x.score, reverse=True)
         return {"message": f"Top {n} leaderboard entries retrieved successfully", 
-                "top_entries": top_entries[:n], 
+                "top_entries": top_n_entries[:n], 
                 "status_code": status.HTTP_200_OK}

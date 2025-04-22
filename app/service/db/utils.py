@@ -9,3 +9,12 @@ def delete_username(username: str):
         if user:
             db.delete(user)
             db.commit()
+
+def create_admin_user(username: str, password: str, email: str):
+    """Create an admin user in the database."""
+    with Session(engine) as db:
+        user = User(username=username, password=password, email=email, is_admin=True)
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        return user

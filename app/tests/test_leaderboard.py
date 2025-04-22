@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 from app.main import app  # Your FastAPI app
-from app.service.db.utils import delete_username
+from app.service.db.utils import create_admin_user, delete_username
 
 client = TestClient(app)
 
@@ -24,8 +24,9 @@ def test_add_remove_leaderboard_entry():
     delete_username(username1)
     delete_username(username2)
 
-    register_user(username1, password1, email1)
-    register_user(username2, password2, email2)
+    create_admin_user(username1, password1, email1)
+    create_admin_user(username2, password2, email2)
+
     token1 = login_user(username1, password1)
     token2 = login_user(username2, password2)
 
@@ -59,8 +60,9 @@ def test_get_top_n():
     delete_username(username1)
     delete_username(username2)
 
-    register_user(username1, password1, email1)
-    register_user(username2, password2, email2)
+    create_admin_user(username1, password1, email1)
+    create_admin_user(username2, password2, email2)
+
     token1 = login_user(username1, password1)
     token2 = login_user(username2, password2)
     client.post("/leaderboard/add", json={"score": 100}, headers={"Authorization": f"Bearer {token1}"})
