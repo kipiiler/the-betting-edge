@@ -13,5 +13,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     # wait a bit for rabbitmq to start
-    time.sleep(5)
+    time.sleep(10)
     asyncio.run(main(args.number))
