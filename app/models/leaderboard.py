@@ -1,17 +1,21 @@
 from typing import Optional, TYPE_CHECKING
 from pydantic import BaseModel
-from sqlmodel import Field, SQLModel, Relationship
+from sqlalchemy import func
+from sqlmodel import Column, DateTime, Field, SQLModel, Relationship
 from datetime import datetime
 import uuid
 
 if TYPE_CHECKING:
-    from app.models.user import User
+    from app.models.user import User  # Avoid circular import issues
 
 class LeaderBoard(SQLModel, table=True):
-    username: str = Field(foreign_key="user.username", nullable=False)
-    score: int = Field(nullable=False)
-    time_created: datetime = Field(default_factory=datetime.utcnow)
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True, unique=True, nullable=False)
+    username: str = Field(foreign_key="user.username", index=True)
+    time_created: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    )
+    score: int = Field(nullable=False)
+    
     user: Optional["User"] = Relationship(back_populates="leaderboard_entries")
 
 class LeaderBoardTopEntry(BaseModel):

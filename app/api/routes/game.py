@@ -13,7 +13,7 @@ from fastapi import (
     status,
 )
 from pydantic import BaseModel, Field
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.config.setting import settings
 from app.middleware.auth import require_user
@@ -118,6 +118,42 @@ async def test_echo_worker() -> MessageResponse:
 
     asyncio.create_task(task())
     return MessageResponse(message="Message sent to echo worker")
+
+@router.get(""
+    "/status/all",
+    summary="Get all user simulation jobs",
+    response_model=list[JobStatusResponse],
+    status_code=status.HTTP_200_OK,
+    responses={
+        400: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+)
+async def get_all_jobs(
+    user: User = Depends(require_user),
+):
+    """
+    Get all simulation jobs for the current user.
+    """
+    with Session(engine) as session:
+        jobs = session.exec(
+            select(Job).where(Job.username == user.username)
+        ).all()
+
+        if not jobs:
+            return []
+        
+        return [
+            JobStatusResponse(
+                job_id=job.id,
+                job_status=job.status.value,
+                message="Job status retrieved successfully",
+                status_code=status.HTTP_200_OK,
+                error=None if job.status != JobStatus.FAILED else job.error_message,
+                result_data=None if job.status != JobStatus.FINISHED else job.result_data,
+            )
+            for job in jobs
+        ]
 
 
 @router.get(

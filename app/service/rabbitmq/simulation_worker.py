@@ -2,10 +2,6 @@ import asyncio
 import base64
 import datetime
 import io
-
-
-import time
-from typing import Tuple
 import uuid
 
 from sqlmodel import Session
@@ -69,20 +65,34 @@ class SimulationWorker(MQBaseWorker):
 
         tarstream_clone = clone_bytes(tarstream)
 
+        print("Decoded tarstream successfully.")
+
         job_id = data["job_id"]
-        with Session(engine) as session:
-            # Check if the job ID exists in the database
-            job = session.exec(select(Job).where(Job.id == job_id)).first()
-            if not job:
-                print(f"Job ID {job_id} not found in the database.")
-                return
-            
-            # update to running status
-            job.status = JobStatus.RUNNING
-            
-            session.add(job)
-            session.commit()
-            session.refresh(job)
+        import traceback
+
+        try:
+            with Session(engine) as session:
+                job = session.exec(select(Job).where(Job.id == job_id)).first()
+                print(f"Queried job: {job}")
+                if not job:
+                    print(f"Job ID {job_id} not found in the database.")
+                    return
+
+                job.status = JobStatus.RUNNING
+                session.add(job)
+                print("Added job with updated status, about to commit...")
+
+                try:
+                    session.commit()
+                    print("Commit succeeded")
+                    session.refresh(job)
+                except Exception as e:
+                    print(f"❌ Commit failed: {e}")
+                    traceback.print_exc()
+        except Exception as e:
+            print(f"❌ Outer DB error: {e}")
+            traceback.print_exc()
+
 
         docker_service = DockerService()
         current_time = datetime.datetime.now()
@@ -108,10 +118,14 @@ class SimulationWorker(MQBaseWorker):
                 session.commit()
                 session.refresh(job)
                 return
+            
+        print(f"Checked input stat successfully: {ok}")
 
         docker_service.stop_and_remove_container(client_test_container_name)
 
         # run the simulation
+
+        print("Starting game server...")
 
         port = docker_service.generate_random_port()
 

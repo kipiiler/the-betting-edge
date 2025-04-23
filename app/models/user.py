@@ -25,8 +25,10 @@ class User(SQLModel, table=True):
     discord_username: Optional[str] = Field(default=None, nullable=True)
     about: Optional[str] = Field(default=None, nullable=True)
     jobs: List["Job"] = Relationship(back_populates="user")
-    leaderboard_entries: List["LeaderBoard"] = Relationship(back_populates="user")
     submissions: List["Submission"] = Relationship(back_populates="user")
+
+    
+    leaderboard_entries: List["LeaderBoard"] = Relationship(back_populates="user")
 
 class UserSignup(BaseModel):
     username: str
