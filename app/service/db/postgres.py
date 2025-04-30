@@ -9,7 +9,6 @@ engine = create_engine(DATABASE_URL, echo=True)
 
 def create_db_and_tables():
     # create the table if not exists
-    SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)
     print("Database and tables created successfully.")
 
