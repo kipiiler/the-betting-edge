@@ -18,5 +18,6 @@ class Submission(SQLModel, table=True):
     )
     player_file: str = Field(default=None, nullable=False)
     package_file: str = Field(default=None, nullable=False)
+    final: bool = Field(default=False, nullable=False)
 
     user: Optional["User"] = Relationship(back_populates="submissions")
