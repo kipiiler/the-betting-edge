@@ -3,7 +3,7 @@ import base64
 import datetime
 import io
 import uuid
-from typing import Tuple, Annotated
+from typing import Tuple, Annotated, Union
 
 from fastapi import (
     APIRouter,
@@ -202,7 +202,7 @@ async def get_job_status(
 @router.post(
     "/async_run",
     summary="Submit a simulation job (asynchronous)",
-    response_model=SimulationQueuedResponse,
+    response_model=Union[SimulationQueuedResponse, ErrorResponse],
     status_code=status.HTTP_200_OK,
     responses={
         400: {"model": ErrorResponse},
@@ -230,6 +230,18 @@ async def async_run_test_simulation(
             error="Packages file must be named requirements.txt",
             status_code=status.HTTP_400_BAD_REQUEST,
         )
+    
+    # Check job limit ---------------------------------------------------------
+    with Session(engine) as session:
+        job_count = session.exec(
+            select(Job).where((Job.username == user.username) & (Job.status.in_([JobStatus.PENDING, JobStatus.RUNNING])))
+        ).all()
+        
+        if len(job_count) >= settings.MAX_JOB_RUNNING_PER_USER:
+            return ErrorResponse(
+                error="You have reached the maximum number of running jobs",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
 
     # Create DB job -----------------------------------------------------------
     job_id = str(uuid.uuid4())
