@@ -22,4 +22,6 @@ class Settings(BaseSettings):
 
     GAME_RUN_TIMEOUT: int = 180  # seconds
 
+    MAX_JOB_RUNNING_PER_USER: int = 2
+
 settings = Settings()
