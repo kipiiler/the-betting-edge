@@ -139,7 +139,7 @@ async def upload_file(
         "stored_as": f"{dest_name}",
         "packages_file": packages_file.filename,
         "stored_as2": f"{dest_name2}",
-        "status": 200,
+        "status_code": 200,
     }
 
 @router.get("/list")
