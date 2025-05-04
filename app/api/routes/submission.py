@@ -152,7 +152,7 @@ async def list_files(user = Depends(require_user)):
                     "message": "No files found",
                     "files": [],
                 }
-            files = [{"id": result.id, "player_file": result.player_file, "package_file": result.package_file} for result in results]
+            files = [{"id": result.id, "player_file": result.player_file, "package_file": result.package_file, "final": result.final, "created_at": result.created_at} for result in results]
             return {
                 "message": "Files found",
                 "files": files,
@@ -160,7 +160,7 @@ async def list_files(user = Depends(require_user)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     
-@router.delete("/delete/{submission_id}")
+@router.delete("/{submission_id}")
 async def delete_file(submission_id: str, user = Depends(require_user)):
     try:
         with Session(engine) as session:
