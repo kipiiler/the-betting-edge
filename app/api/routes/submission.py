@@ -1,5 +1,6 @@
 import os
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status
+from pydantic import BaseModel
 from sqlmodel import Session
 from app.api.routes.auth import ErrorResponse
 from app.middleware.auth import require_user, require_admin
@@ -17,13 +18,23 @@ from app.utils.file import check_input_stat, clone_bytes, create_tar_from_files,
 
 load_dotenv()
 
-router = APIRouter(prefix="/upload", tags=["upload"])
+router = APIRouter(prefix="/submission", tags=["upload"])
 
 SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET")
 
 bucket_service = SupabaseBucketService(SUPABASE_BUCKET)  # Your Supabase bucket name
 
-@router.post("/")
+# ──────────────────────────────────────────────────────────────────────────────
+# Pydantic schemas for docs / responses
+# ──────────────────────────────────────────────────────────────────────────────
+
+class MarkSubmissionRequest(BaseModel):
+    submission_id: str
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Endpoints
+# ──────────────────────────────────────────────────────────────────────────────
+@router.post("/upload")
 async def upload_file(
     python_file: UploadFile = File(...),
     packages_file: UploadFile = File(...),
@@ -128,7 +139,7 @@ async def upload_file(
         "stored_as": f"{dest_name}",
         "packages_file": packages_file.filename,
         "stored_as2": f"{dest_name2}",
-        "status": 200,
+        "status_code": 200,
     }
 
 @router.get("/list")
@@ -141,7 +152,7 @@ async def list_files(user = Depends(require_user)):
                     "message": "No files found",
                     "files": [],
                 }
-            files = [{"id": result.id, "player_file": result.player_file, "package_file": result.package_file} for result in results]
+            files = [{"id": result.id, "player_file": result.player_file, "package_file": result.package_file, "final": result.final, "created_at": result.created_at} for result in results]
             return {
                 "message": "Files found",
                 "files": files,
@@ -149,7 +160,7 @@ async def list_files(user = Depends(require_user)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     
-@router.delete("/delete/{submission_id}")
+@router.delete("/{submission_id}")
 async def delete_file(submission_id: str, user = Depends(require_user)):
     try:
         with Session(engine) as session:
@@ -180,7 +191,6 @@ async def delete_file(submission_id: str, user = Depends(require_user)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-
 @router.get("/all")
 async def get_all_submissions(user = Depends(require_admin)):
     try:
@@ -208,7 +218,7 @@ async def get_all_submissions(user = Depends(require_admin)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/{file_name}")
+@router.get("/files/{file_name}")
 async def download_file(file_name: str):
     try:
         file_data = bucket_service.download_file(file_name)
@@ -216,5 +226,88 @@ async def download_file(file_name: str):
             "file_name": file_name,
             "file_data": file_data
         }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    
+@router.post("/unmark_final")
+async def unmark_final(data: MarkSubmissionRequest, user = Depends(require_user)):
+    submission_id = data.submission_id
+
+    try:
+        with Session(engine) as session:
+            submission = session.exec(select(Submission).where(Submission.id == submission_id)).first()
+            if not submission:
+                return {
+                    "message": "Submission not found",
+                    "status_code": status.HTTP_404_NOT_FOUND,
+                }
+            if submission.username != user.username:
+                return {
+                    "message": "You are not allowed to unmark this file as final",
+                    "status_code": status.HTTP_403_FORBIDDEN,
+                }
+            
+            if not submission.final:
+                return {
+                    "message": "File is not marked as final",
+                    "status_code": status.HTTP_400_BAD_REQUEST,
+                }
+            
+            # unmark the submission as final
+            submission.final = False
+            session.commit()
+            session.refresh(submission)
+            session.close()
+            return {
+                "message": "File unmarked as final successfully",
+                "status_code": status.HTTP_200_OK,
+            }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    
+
+@router.post("/mark_final")
+async def mark_final(data: MarkSubmissionRequest, user = Depends(require_user)):
+    # check if user had already marked a file as final
+    submission_id = data.submission_id
+    with Session(engine) as session:
+        results = session.exec(select(Submission).where(Submission.username == user.username, Submission.final == True)).all()
+        if len(results) >= 1:
+            return {
+                "message": "You have already marked a file as final",
+                "status_code": status.HTTP_400_BAD_REQUEST,
+            }
+
+    try:
+        with Session(engine) as session:
+            submission = session.exec(select(Submission).where(Submission.id == submission_id)).first()
+            if not submission:
+                return {
+                    "message": "Submission not found",
+                    "status_code": status.HTTP_404_NOT_FOUND,
+                }
+            if submission.username != user.username:
+                return {
+                    "message": "You are not allowed to mark this file as final",
+                    "status_code": status.HTTP_403_FORBIDDEN,
+                }
+            
+            if submission.final:
+                return {
+                    "message": "File is already marked as final",
+                    "status_code": status.HTTP_400_BAD_REQUEST,
+                }
+            
+            # mark the submission as final
+            submission.final = True
+            session.commit()
+            session.refresh(submission)
+            session.close()
+            return {
+                "message": "File marked as final successfully",
+                "status_code": status.HTTP_200_OK,
+            }
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
