@@ -2,7 +2,7 @@ import os
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status
 from sqlmodel import Session
 from app.api.routes.auth import ErrorResponse
-from app.middleware.auth import require_user
+from app.middleware.auth import require_user, require_admin
 from app.models.submission import Submission
 from app.models.user import User
 from app.service.db.supabase import SupabaseBucketService
@@ -160,7 +160,7 @@ async def delete_file(submission_id: str, user = Depends(require_user)):
                 return {
                     "message": "File not found",
                 }
-            if submission.username != user.username:
+            if not user.admin and submission.username != user.username:
                 return {
                     "message": "You are not allowed to delete this file",
                 }
@@ -180,6 +180,33 @@ async def delete_file(submission_id: str, user = Depends(require_user)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@router.get("/all")
+async def get_all_submissions(user = Depends(require_admin)):
+    try:
+        with Session(engine) as session:
+            submissions = session.exec(select(Submission)).all()
+            if not submissions:
+                return {
+                    "message": "No files found",
+                    "files": [],
+                }
+            submisson_list = []
+            for sub in submissions:
+                submisson = {
+                    "id": sub.id,
+                    "username": sub.username,
+                    "created_at": sub.created_at.isoformat(),
+                    "player_file": sub.player_file,
+                    "package_file": sub.package_file
+                }
+                submisson_list.append(submisson)
+            return {
+                "message": "All submissions retrieved successfully",
+                "submissions": submisson_list,
+            }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/{file_name}")
 async def download_file(file_name: str):
