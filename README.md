@@ -1,5 +1,7 @@
 # The Betting Edge
 
+The Betting Edge is a comprehensive platform designed to help users make informed betting decisions. It offers a variety of tools and data analysis features to enhance your betting experience. This repository contains the main server for HuskyHoldem, which provides APIs for authentication, user management, simulation jobs, leaderboard, and file uploads.
+
 ## Table of Contents
 - [Introduction](#introduction)
 - [Development](#development)
@@ -21,17 +23,18 @@ The Betting Edge is a comprehensive platform designed to help users make informe
    - Python 3.8+: Install Python on your system.
 
 2. **Virtual Environment**:
-   ```
+   ```bash
    python -m venv env
+   source env/bin/activate  # On Windows: env\Scripts\activate
    ```
 
 3. **Install Dependencies**:
-   ```
+   ```bash
    pip install -r requirements.txt
    ```
 
 4. **Run the Server**:
-   ```
+   ```bash
    uvicorn app.main:app --host 0.0.0.0 --port 8002
    ```
 
@@ -41,13 +44,13 @@ The Betting Edge is a comprehensive platform designed to help users make informe
    - Install Docker and Docker Compose on your system.
 
 1. **Run with Docker**:
-   ```
+   ```bash
    docker-compose build
    ```
-   ```
+   ```bash
    docker-compose up
    ```
-   This commands start all services defined in `docker-compose.yml`, including the database, server, Redis, RabbitMQ, and three simulation workers.
+   This commands starts all services defined in `docker-compose.yml`, including the database, server, Redis, RabbitMQ, and three simulation workers.
 
 ## Architecture
 
@@ -62,19 +65,12 @@ The Betting Edge server uses a simple system with different parts working togeth
 ### Components
 
 - **Main Server**: Handles API requests for authentication, user management, simulation jobs, leaderboard updates, and file uploads. It interacts with PostgreSQL, Redis, and RabbitMQ.
-- **Database (PostgreSQL)**: Stores all important data like user profiles and leaderboard scores.
+- **Database (PostgreSQL)**: Stores all important data, like user profiles and leaderboard scores.
 - **Redis**: Stores data temporarily to make things faster.
 - **RabbitMQ**: Queues simulation jobs submitted by users and sends them to worker containers for processing.
 - **Simulation Workers**: Three  containers (`worker_1`, `worker_2`, `worker_3`) that process simulation jobs in parallel from the RabbitMQ.
 
-### Interaction
-
-1. **User Authentication**: Users register and log in via `/auth` endpoints and get tokens for authenticated sessions.
-2. **Simulation Jobs**: Users send simulation tasks via /sim/async_run. RabbitMQ holds these tasks, workers process them, and users check progress with /sim/status/.
-3. **File Uploads**: The `/upload/` endpoint allows users to upload files (like simulation code), which can be listed, downloaded, or deleted.
-4. **Leaderboard**: Admins can add entries via `/leaderboard/add` and retrieve top entries with `/leaderboard/top/{n}`.
-
-This system is easy to grow like adding more workers and works the same everywhere thanks to Docker.
+This system is easy to grow (e.g., add more workers) and works the same everywhere thanks to Docker.
 
 ## API Documentation
 
