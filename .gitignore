@@ -8,6 +8,8 @@ venv/
 ENV/
 env/
 .venv/
+bettingedge/
+.bettingedge/
 
 # FastAPI specific
 *.log
