@@ -171,9 +171,34 @@ async def delete_file(submission_id: str, user = Depends(require_user)):
                 return {
                     "message": "File not found",
                 }
-            if not user.admin and submission.username != user.username:
+            if submission.username != user.username:
                 return {
                     "message": "You are not allowed to delete this file",
+                }
+            
+            # delete the files from supabase
+            bucket_service.delete_file(submission.player_file)
+            bucket_service.delete_file(submission.package_file)
+
+            # delete the submission from the db
+            session.delete(submission)
+            session.commit()
+            session.close()
+            return {
+                "message": "File deleted successfully",
+            }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    
+@router.delete("/admin/delete/{submission_id}")
+async def delete_file(submission_id: str, user = Depends(require_admin)):
+    try:
+        with Session(engine) as session:
+            submission = session.exec(select(Submission).where(Submission.id == submission_id)).first()
+            if not submission:
+                return {
+                    "message": "File not found",
                 }
             
             # delete the files from supabase
@@ -201,19 +226,19 @@ async def get_all_submissions(user = Depends(require_admin)):
                     "message": "No files found",
                     "files": [],
                 }
-            submisson_list = []
+            submission_list = []
             for sub in submissions:
-                submisson = {
+                submission = {
                     "id": sub.id,
                     "username": sub.username,
                     "created_at": sub.created_at.isoformat(),
                     "player_file": sub.player_file,
                     "package_file": sub.package_file
                 }
-                submisson_list.append(submisson)
+                submission_list.append(submission)
             return {
                 "message": "All submissions retrieved successfully",
-                "submissions": submisson_list,
+                "submissions": submission_list,
             }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
