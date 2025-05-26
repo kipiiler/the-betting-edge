@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status
 from pydantic import BaseModel
 from sqlmodel import Session
 from app.api.routes.auth import ErrorResponse
-from app.middleware.auth import require_user
+from app.middleware.auth import require_user, require_admin
 from app.models.submission import Submission
 from app.models.user import User
 from app.service.db.supabase import SupabaseBucketService
@@ -190,7 +190,58 @@ async def delete_file(submission_id: str, user = Depends(require_user)):
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    
+@router.delete("/admin/delete/{submission_id}")
+async def delete_file(submission_id: str, user = Depends(require_admin)):
+    try:
+        with Session(engine) as session:
+            submission = session.exec(select(Submission).where(Submission.id == submission_id)).first()
+            if not submission:
+                return {
+                    "message": "File not found",
+                }
+            
+            # delete the files from supabase
+            bucket_service.delete_file(submission.player_file)
+            bucket_service.delete_file(submission.package_file)
 
+            # delete the submission from the db
+            session.delete(submission)
+            session.commit()
+            session.close()
+            return {
+                "message": "File deleted successfully",
+            }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/all")
+async def get_all_submissions(user = Depends(require_admin)):
+    try:
+        with Session(engine) as session:
+            submissions = session.exec(select(Submission)).all()
+            if not submissions:
+                return {
+                    "message": "No files found",
+                    "files": [],
+                }
+            submission_list = []
+            for sub in submissions:
+                submission = {
+                    "id": sub.id,
+                    "username": sub.username,
+                    "created_at": sub.created_at.isoformat(),
+                    "player_file": sub.player_file,
+                    "package_file": sub.package_file
+                }
+                submission_list.append(submission)
+            return {
+                "message": "All submissions retrieved successfully",
+                "submissions": submission_list,
+            }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/files/{file_name}")
 async def download_file(file_name: str):
