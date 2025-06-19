@@ -1,5 +1,5 @@
 from sqlmodel import Session, select
-from app.models.user import User
+from app.models.user import User, AccessToken
 from app.service.db.postgres import engine
 
 def delete_username(username: str):
@@ -18,3 +18,11 @@ def create_admin_user(username: str, password: str, email: str):
         db.commit()
         db.refresh(user)
         return user
+
+def delete_token(token_id: str):
+    """Delete a token by ID from the database"""
+    with Session(engine) as db:
+        token = db.exec(select(AccessToken).where(AccessToken.id == token_id)).first()
+        if token:
+            db.delete(token)
+            db.commit()
