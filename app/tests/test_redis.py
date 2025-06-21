@@ -6,7 +6,7 @@ from app.service.cache.redis import RedisService
 @pytest.fixture(scope="module")
 def redis_client():
     # Make sure Redis is running from docker-compose
-    client = RedisService(host="localhost", port=6379)
+    client = RedisService(host="redis", port=6379)
     yield client
     # Cleanup keys after test
     client.remove("test_key")
