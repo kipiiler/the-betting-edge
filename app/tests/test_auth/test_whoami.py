@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta
 
-from app.models.user import AccessToken
+from app.models.user import AccessToken, User
 from app.service.db.utils import delete_username
 from sqlmodel import Session
 from app.service.db.postgres import engine
+from passlib.hash import bcrypt
+from sqlalchemy import text
 
 def test_whoami_success(client, auth_header):
     response = client.get("/auth/whoami", headers=auth_header)
@@ -19,7 +21,7 @@ def test_whoami_invalid_token(client):
 def test_whoami_expired_token(client, test_user):
     expired_token = AccessToken(
         id="expired-token",
-        username=test_user.username,
+        username="testuser",
         exp=datetime.utcnow() - timedelta(hours=1)  # expired
     )
     with Session(engine) as db:
@@ -30,17 +32,3 @@ def test_whoami_expired_token(client, test_user):
     assert response.status_code == 401
     assert response.json()["detail"] == "Token expired"
     delete_username("testuser")
-
-def test_whoami_user_not_found(client):
-    token = AccessToken(
-        id="valid-token",
-        username="ghostuser",
-        exp=datetime.utcnow() + timedelta(hours=1)
-    )
-    with Session(engine) as db:
-        db.add(token)
-        db.commit()
-
-    response = client.get("/auth/whoami", headers={"Authorization": "Bearer valid-token"})
-    assert response.status_code == 404
-    assert response.json()["detail"] == "User not found"

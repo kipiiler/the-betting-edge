@@ -9,7 +9,8 @@ def test_login_success(client, test_user):
     assert response.status_code == 200
     assert "access_token" in response.json()
     delete_username("testuser")
-    delete_token(response.json()["access_token"])
+    # delete_token(response.json()["access_token"])
+    print(response.json())
 
 def test_login_user_doesnt_exist(client):
     response = client.post("/auth/login", json={
@@ -25,4 +26,4 @@ def test_login_wrongpass(client, test_user):
     })
     assert response.status_code == 401
     delete_username("testuser")
-    delete_token(response.json()["access_token"])
+    # Don't try to delete token since login failed and no token was created
