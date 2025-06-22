@@ -124,15 +124,15 @@ async def test_echo_worker() -> MessageResponse:
 
 
 @router.get(""
-            "/status/all",
-            summary="Get all user simulation jobs",
-            response_model=list[JobStatusResponse],
-            status_code=status.HTTP_200_OK,
-            responses={
-                400: {"model": ErrorResponse},
-                500: {"model": ErrorResponse},
-            },
-            )
+    "/status/all",
+    summary="Get all user simulation jobs",
+    response_model=list[JobStatusResponse],
+    status_code=status.HTTP_200_OK,
+    responses={
+        400: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+)
 async def get_all_jobs(
     user: User = Depends(require_user),
 ):
