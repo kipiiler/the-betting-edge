@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Email Verification</title>
+<style>
+    body {
+        margin: 0;
+        padding: 0;
+        background-color: #0d0d0d;
+        font-family: 'Courier New', Courier, monospace;
+        color: #ffffff;
+    }
+    .container {
+        width: 100%;
+        max-width: 600px;
+        margin: 0 auto;
+        padding: 20px;
+        background-color: #1a1a1a;
+        border-left: 1px solid #4a00e0;
+        border-right: 1px solid #8e2de2;
+    }
+    .header {
+        text-align: center;
+        padding-bottom: 20px;
+    }
+    .header h1 {
+        font-size: 28px;
+        color: #ffffff;
+        margin: 0;
+        letter-spacing: 2px;
+    }
+     .header h1 span {
+        color: #8e2de2;
+    }
+    .content {
+        padding: 20px;
+        text-align: center;
+        font-size: 16px;
+        line-height: 1.6;
+    }
+    .button {
+        display: inline-block;
+        padding: 15px 25px;
+        margin: 20px 0;
+        background-image: linear-gradient(to right, #4a00e0 0%, #8e2de2  51%, #4a00e0  100%);
+        background-size: 200% auto;
+        color: white;
+        text-align: center;
+        text-decoration: none;
+        font-size: 18px;
+        font-weight: bold;
+        border-radius: 5px;
+        transition: 0.5s;
+    }
+    .button:hover {
+       background-position: right center;
+    }
+    .footer {
+        text-align: center;
+        padding-top: 20px;
+        font-size: 12px;
+        color: #777777;
+    }
+    .footer a {
+        color: #8e2de2;
+        text-decoration: none;
+    }
+</style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>HUSKY<span>♠</span> HOLD'EM</h1>
+        </div>
+        <div class="content">
+            <p>Welcome to the tournament, {username}!</p>
+            <p>Please verify your email address to complete your registration and secure your spot in the Husky Hold'em pokerbot showdown.</p>
+            <a href="{verification_link}" class="button">Verify Email Address</a>
+            <p>If you did not register for this event, please disregard this email.</p>
+        </div>
+        <div class="footer">
+            <p>© 2025 ALGORITHMIC TRADING CLUB @ UW</p>
+            <p><a href="https://huskyholdem.atcuw.org/">huskyholdem.atcuw.org</a></p>
+        </div>
+    </div>
+</body>
+</html>
