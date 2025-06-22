@@ -103,8 +103,8 @@ class DockerService:
             logger.error(f"Error getting container '{container_name}': {str(e)}")
             return None
 
-    def _start_container(self, image: str, ports: Dict[str, int], name: str, 
-                         environment: Dict[str, str]) -> Optional[Container]:
+    def _start_container(self, image: str, ports: dict[str, int], name: str, 
+                         environment: dict[str, str]) -> Optional[Container]:
         """Start a new Docker container with the specified configuration."""
         try:
             container = self.client.containers.run(

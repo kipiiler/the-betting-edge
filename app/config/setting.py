@@ -24,4 +24,8 @@ class Settings(BaseSettings):
 
     MAX_JOB_RUNNING_PER_USER: int = 2
 
+    # Docker Manager Service Configuration
+    CONTAINER_POOL_SIZE: int = 5
+    CONTAINER_TIMEOUT: int = 300  # 5 minutes
+
 settings = Settings()
