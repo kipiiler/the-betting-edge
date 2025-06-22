@@ -39,6 +39,7 @@ class SimulationWorker(MQBaseWorker):
 
         handlers = {
             SimulationMessageType.RUN.value: self._handle_run,
+            SimulationMessageType.RUN_USER.value: self._handle_run_user, # points RUN_USER enum val to _handle_run_user function
         }
 
         handler = handlers.get(message_type)
@@ -48,7 +49,37 @@ class SimulationWorker(MQBaseWorker):
         else:
             print(f"Unknown message type: {message_type}")
 
+    async def _handle_run_user(self, data: dict):
+        """
+            Handle run_user message type.
+        """
+        print(f"Running simulation for job ID: {data['job_id']}")
+        job_id = data['job_id']
 
+        try:
+            with Session(engine) as session:
+                job = session.exec(select(Job).where(Job.id == job_id)).first()
+                print(f"Queried job: {job}")
+                if not job:
+                    print(f"Job ID {job_id} not found in the database.")
+                    return
+
+                job.status = JobStatus.RUNNING
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+                print("Added job with updated status, about to commit...")
+
+                print("Game completed successfully.")
+                job.status = JobStatus.FINISHED
+                job.result_data = data['username']
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+
+        except Exception as e:
+            print(f"❌ Outer DB error: {e}")
+        
 
     async def _handle_run(self, data: dict):
         """

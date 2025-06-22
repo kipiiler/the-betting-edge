@@ -30,6 +30,7 @@ from app.utils.file import check_input_stat, create_tar_from_files
 # Schemas used in Swagger / OpenAPI
 # ──────────────────────────────────────────────────────────────────────────────
 
+
 class MessageResponse(BaseModel):
     """Generic single‑field message response."""
     message: str = Field(..., example="Message sent to echo worker")
@@ -59,6 +60,7 @@ class ErrorResponse(BaseModel):
     error: str
     status_code: int = Field(status.HTTP_400_BAD_REQUEST, example=400)
 
+
 class JobStatusResponse(BaseModel):
     """Returned when a simulation job status is requested."""
     job_id: str = Field(..., example="9a11ee55-4deb-4889-baa1-1a3cee051a2c")
@@ -74,6 +76,7 @@ class JobStatusResponse(BaseModel):
 # ──────────────────────────────────────────────────────────────────────────────
 # Router
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 router = APIRouter(prefix="/sim", tags=["Simulation"])
 
@@ -119,16 +122,17 @@ async def test_echo_worker() -> MessageResponse:
     asyncio.create_task(task())
     return MessageResponse(message="Message sent to echo worker")
 
+
 @router.get(""
-    "/status/all",
-    summary="Get all user simulation jobs",
-    response_model=list[JobStatusResponse],
-    status_code=status.HTTP_200_OK,
-    responses={
-        400: {"model": ErrorResponse},
-        500: {"model": ErrorResponse},
-    },
-)
+            "/status/all",
+            summary="Get all user simulation jobs",
+            response_model=list[JobStatusResponse],
+            status_code=status.HTTP_200_OK,
+            responses={
+                400: {"model": ErrorResponse},
+                500: {"model": ErrorResponse},
+            },
+            )
 async def get_all_jobs(
     user: User = Depends(require_user),
 ):
@@ -142,7 +146,7 @@ async def get_all_jobs(
 
         if not jobs:
             return []
-        
+
         return [
             JobStatusResponse(
                 job_id=job.id,
@@ -200,6 +204,71 @@ async def get_job_status(
 
 
 @router.post(
+    "/async_run_user",
+    summary="Submit a simulation job (asynchronous) and prints the users that have submitted and their associated files",
+    response_model = Union[SimulationQueuedResponse, ErrorResponse],
+    status_code=status.HTTP_200_OK,
+    responses={
+        400: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+)
+async def async_run_user_test_simulation(
+    python_file: PythonFile,
+    packages_file: ReqsFile,
+    user: User = Depends(require_user)
+):
+    """
+        Upload `player.py` + `requirements.txt` and queue a simulation run.
+        Check status in `/sim/status/{job_id}`. 
+    """
+
+    # Check file inputs
+    if python_file.filename != "player.py":
+        return ErrorResponse(
+            error = "Python file must be named player.py", 
+            status_code = status.HTTP_400_BAD_REQUEST,
+        )
+    if packages_file.filename != "requirements.txt":
+        return ErrorResponse(
+            error = "Packages file must be named requirements.txt",
+            status_code = status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Create the job and add it to the DB
+    job_id = str(uuid.uuid4())
+    with Session(engine) as session:
+        job = Job(id=job_id, username=user.username, status=JobStatus.PENDING)
+        session.add(job)
+        session.commit()
+
+    tarstream = create_tar_from_files({
+        "player.py": python_file, "requirements.txt": packages_file
+    })
+
+    async def encode_and_send(stream: io.BytesIO) -> None:
+        print("encoding and sending!")
+        tar_encoded = base64.b64encode(stream.getvalue()).decode("utf-8")
+        producer = MQProducer()
+        await producer.send_message(
+            "simulation_queue", { # send to the simulation_queue queue
+                "job_id": job_id,
+                "python_file": python_file.filename,
+                "packages_file": packages_file.filename,
+                "tarstream": tar_encoded, 
+                "username": user.username,
+                "type": SimulationMessageType.RUN_USER.value, # set the SimulationMessageType to RUN_USER
+            }
+        )
+        await producer.close()
+    
+    asyncio.create_task(encode_and_send(tarstream))
+
+    return SimulationQueuedResponse(job_id=job_id, message="Files uploaded and simulation started")
+
+
+
+@router.post(
     "/async_run",
     summary="Submit a simulation job (asynchronous)",
     response_model=Union[SimulationQueuedResponse, ErrorResponse],
@@ -230,13 +299,14 @@ async def async_run_test_simulation(
             error="Packages file must be named requirements.txt",
             status_code=status.HTTP_400_BAD_REQUEST,
         )
-    
+
     # Check job limit ---------------------------------------------------------
     with Session(engine) as session:
         job_count = session.exec(
-            select(Job).where((Job.username == user.username) & (Job.status.in_([JobStatus.PENDING, JobStatus.RUNNING])))
+            select(Job).where((Job.username == user.username) & (
+                Job.status.in_([JobStatus.PENDING, JobStatus.RUNNING])))
         ).all()
-        
+
         if len(job_count) >= settings.MAX_JOB_RUNNING_PER_USER:
             return ErrorResponse(
                 error="You have reached the maximum number of running jobs",
@@ -327,7 +397,8 @@ async def run_test_simulation(
     tarstream = create_tar_from_files(
         {"player.py": python_file, "requirements.txt": packages_file}
     )
-    docker_service.client.containers.get(container_name).put_archive("/app", tarstream)
+    docker_service.client.containers.get(
+        container_name).put_archive("/app", tarstream)
 
     ok, err = check_input_stat(docker_service, container_name)
 
