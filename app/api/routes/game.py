@@ -3,7 +3,7 @@ import base64
 import datetime
 import io
 import uuid
-from typing import Tuple, Annotated, Union
+from typing import List, Tuple, Annotated, Union
 
 from fastapi import (
     APIRouter,
@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from app.config.setting import settings
-from app.middleware.auth import require_user
+from app.middleware.auth import require_user, require_admin
 from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
 from app.models.user import User
@@ -205,7 +205,7 @@ async def get_job_status(
 
 @router.post(
     "/async_run_user",
-    summary="Submit a simulation job (asynchronous) and prints the users that have submitted and their associated files",
+    summary="Submit a list of users and print out the users and the associated files.",
     response_model = Union[SimulationQueuedResponse, ErrorResponse],
     status_code=status.HTTP_200_OK,
     responses={
@@ -213,58 +213,60 @@ async def get_job_status(
         500: {"model": ErrorResponse},
     },
 )
-async def async_run_user_test_simulation(
-    python_file: PythonFile,
-    packages_file: ReqsFile,
-    user: User = Depends(require_user)
+async def async_run_user_simulation(
+    users_list: List[str],
+    user: User = Depends(require_admin)
 ):
     """
-        Upload `player.py` + `requirements.txt` and queue a simulation run.
-        Check status in `/sim/status/{job_id}`. 
+        Retrive files associated with each user from the provided list of users.
+        Users in the list must be valid
     """
 
-    # Check file inputs
-    if python_file.filename != "player.py":
+    # Check num of users in the list to be a maximum of 6
+    if len(users_list) > 6:
         return ErrorResponse(
-            error = "Python file must be named player.py", 
-            status_code = status.HTTP_400_BAD_REQUEST,
+            error = "Maximum of 6 users allowed in users_list",
+            status_code=status.HTTP_400_BAD_REQUEST
         )
-    if packages_file.filename != "requirements.txt":
-        return ErrorResponse(
-            error = "Packages file must be named requirements.txt",
-            status_code = status.HTTP_400_BAD_REQUEST,
-        )
+
+
+    # Check whether all users is valid
+    with Session(engine) as session:
+        for username in users_list:
+            temp_user = session.exec(select(User).where(User.username == username)).first()
+            if not temp_user:
+                return ErrorResponse(
+                    error= username + " not found",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+
 
     # Create the job and add it to the DB
     job_id = str(uuid.uuid4())
     with Session(engine) as session:
+        print("user testing: " + user.username)
         job = Job(id=job_id, username=user.username, status=JobStatus.PENDING)
         session.add(job)
         session.commit()
-
-    tarstream = create_tar_from_files({
-        "player.py": python_file, "requirements.txt": packages_file
-    })
-
-    async def encode_and_send(stream: io.BytesIO) -> None:
-        print("encoding and sending!")
-        tar_encoded = base64.b64encode(stream.getvalue()).decode("utf-8")
+        
+    # send the job to the queue
+    async def send_users_list() -> None:
         producer = MQProducer()
         await producer.send_message(
             "simulation_queue", { # send to the simulation_queue queue
                 "job_id": job_id,
-                "python_file": python_file.filename,
-                "packages_file": packages_file.filename,
-                "tarstream": tar_encoded, 
                 "username": user.username,
+                "users_list": users_list,
                 "type": SimulationMessageType.RUN_USER.value, # set the SimulationMessageType to RUN_USER
             }
         )
         await producer.close()
     
-    asyncio.create_task(encode_and_send(tarstream))
+    asyncio.create_task(send_users_list())
 
-    return SimulationQueuedResponse(job_id=job_id, message="Files uploaded and simulation started")
+    return SimulationQueuedResponse(job_id=job_id, message="Simulation started for specified users")
+
+
 
 
 

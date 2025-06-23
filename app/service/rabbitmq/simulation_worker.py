@@ -9,6 +9,7 @@ from app.config.setting import settings
 from app.models.game import GameStatus
 from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
+from app.models.submission import Submission
 from app.service.docker.main import DockerService
 from app.service.rabbitmq.base_worker import MQBaseWorker
 from sqlmodel import select
@@ -49,16 +50,19 @@ class SimulationWorker(MQBaseWorker):
         else:
             print(f"Unknown message type: {message_type}")
 
+
     async def _handle_run_user(self, data: dict):
         """
             Handle run_user message type.
+            Start simulation run on the listed users
         """
         print(f"Running simulation for job ID: {data['job_id']}")
         job_id = data['job_id']
 
         try:
             with Session(engine) as session:
-                job = session.exec(select(Job).where(Job.id == job_id)).first()
+                # update job status on DB
+                job = session.exec(select(Job).where(Job.id == job_id, Job.username == data['username'])).first()
                 print(f"Queried job: {job}")
                 if not job:
                     print(f"Job ID {job_id} not found in the database.")
@@ -70,9 +74,16 @@ class SimulationWorker(MQBaseWorker):
                 session.refresh(job)
                 print("Added job with updated status, about to commit...")
 
-                print("Game completed successfully.")
+                # get all submissions based on the user on the table and print it out
+                users_list = data['users_list']
+                for username in users_list:
+                    submission = session.exec(select(Submission).where(Submission.username == username, Submission.final == True)).first()
+                    # get their package_file and player_file
+                    print("User: " + username + " player_file: " + submission.player_file + " package_file " + submission.package_file)
+
+                # return the result
                 job.status = JobStatus.FINISHED
-                job.result_data = data['username']
+                job.result_data = 1 # temporary result
                 session.add(job)
                 session.commit()
                 session.refresh(job)
@@ -80,6 +91,8 @@ class SimulationWorker(MQBaseWorker):
         except Exception as e:
             print(f"❌ Outer DB error: {e}")
         
+
+
 
     async def _handle_run(self, data: dict):
         """
