@@ -1,6 +1,7 @@
 from sqlmodel import Session, select
 from app.models.user import User, AccessToken
 from app.service.db.postgres import engine
+from passlib.hash import bcrypt
 
 def delete_username(username: str):
     """Delete a user by username from the database."""
@@ -13,7 +14,8 @@ def delete_username(username: str):
 def create_admin_user(username: str, password: str, email: str):
     """Create an admin user in the database."""
     with Session(engine) as db:
-        user = User(username=username, password=password, email=email, is_admin=True)
+        hashed_password = bcrypt.hash(password)
+        user = User(username=username, password=hashed_password, email=email, admin=True)
         db.add(user)
         db.commit()
         db.refresh(user)
