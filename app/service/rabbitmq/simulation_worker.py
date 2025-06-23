@@ -79,11 +79,11 @@ class SimulationWorker(MQBaseWorker):
                 for username in users_list:
                     submission = session.exec(select(Submission).where(Submission.username == username, Submission.final == True)).first()
                     # get their package_file and player_file
-                    print("User: " + username + " player_file: " + submission.player_file + " package_file " + submission.package_file)
+                    print(f"User: {username} submission_id: {submission.id} player_file: {submission.player_file} package_file: {submission.package_file}")
 
                 # return the result
                 job.status = JobStatus.FINISHED
-                job.result_data = 1 # temporary result
+                job.result_data = 1 # temporary result cause /sim/status return result_data as int
                 session.add(job)
                 session.commit()
                 session.refresh(job)

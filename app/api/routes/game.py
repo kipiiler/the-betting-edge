@@ -20,6 +20,7 @@ from app.middleware.auth import require_user, require_admin
 from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
 from app.models.user import User
+from app.models.submission import Submission
 from app.service.db.postgres import engine
 from app.service.docker.main import DockerService
 from app.service.rabbitmq.producer import MQProducer
@@ -238,6 +239,13 @@ async def async_run_user_simulation(
                 return ErrorResponse(
                     error= username + " not found",
                     status_code=status.HTTP_404_NOT_FOUND,
+                )
+            
+            temp_sub = session.exec(select(Submission).where(Submission.username == username, Submission.final == True)).first()
+            if not temp_sub:
+                return ErrorResponse(
+                    error=f"Final submission for user {username} not found",
+                    status_code=status.HTTP_404_NOT_FOUND
                 )
 
 
