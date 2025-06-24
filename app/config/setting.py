@@ -1,6 +1,10 @@
 from pydantic_settings import BaseSettings
 import os
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 class Settings(BaseSettings):
     PROJECT_NAME: str = "The betting edge"
     PROJECT_VERSION: str = "0.1.0"
@@ -28,6 +32,6 @@ class Settings(BaseSettings):
     SENDGRID_API_KEY: str = os.getenv("SENDGRID_API_KEY", "YOUR_SENDGRID_API_KEY_HERE")
     MAIL_FROM_EMAIL: str = os.getenv("MAIL_FROM_EMAIL", "no-mail@atc.com")
     REDIS_URL: str = os.getenv("REDIS_URL", "redis")
-    API_URL: str = os.getenv("API_URL", "http://localhost:8000")
+    API_URL: str = os.getenv("API_URL", "http://localhost:8002")
 
 settings = Settings()
