@@ -339,16 +339,34 @@ class DockerService:
             return "Container not found"
         
         try:
+            # Step 1: Check Python syntax using py_compile
+            exit_code, output = container.exec_run("python -m py_compile player.py")
+            output_text = output.decode("utf-8")
+            
+            if exit_code != 0:
+                return f"Python syntax error: {output_text}"
+            
+            # Step 2: Try to import the module to catch import errors
+            exit_code, output = container.exec_run("python -c 'import player'")
+            output_text = output.decode("utf-8")
+            
+            if exit_code != 0:
+                return f"Python import error: {output_text}"
+            
+            # Step 3: Run the original play_script.py check for additional validation
             exit_code, output = container.exec_run("python play_script.py")
             output_text = output.decode("utf-8")
             
-            if exit_code == 0:
-                if "error" in output_text.lower():
-                    return f"Error: {output_text}"
-                logger.info(f"Malform file check executed in container '{container_name}'.")
-                return "success"
-            else:
-                return f"Error: {output_text}"
+            if exit_code != 0:
+                return f"Validation error: {output_text}"
+            
+            # Check for any error messages in the output
+            if "error" in output_text.lower() or "exception" in output_text.lower():
+                return f"Error detected: {output_text}"
+            
+            logger.info(f"Malform file check executed successfully in container '{container_name}'.")
+            return "success"
+            
         except Exception as e:
             logger.error(f"Failed to execute malform file check in container '{container_name}': {str(e)}")
             return f"Error: {str(e)}"
