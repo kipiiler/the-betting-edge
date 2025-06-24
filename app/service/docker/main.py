@@ -153,11 +153,15 @@ class DockerService:
             
             self.connect_container_to_network(settings.GAME_NETWORK_NAME, container_name)
 
+            # Ensure output directory exists and has proper permissions
+            container.exec_run("mkdir -p /app/output")
+            container.exec_run("chmod 755 /app/output")
+
             if sim:
-                exec_command = f"python main.py --port={port} --sim --players={num_bot + 1}"
+                exec_command = f"python main.py --port={port} --sim --players={num_bot + 1} --log-file=/app/output/game.log"
             else:
                 # Execute the command inside the container
-                exec_command = f"python main.py --port={port}"
+                exec_command = f"python main.py --port={port} --log-file=/app/output/game.log"
             container.exec_run(exec_command, detach=True)
             logger.info(f"Game server started on port {port}.")
             return True
@@ -198,11 +202,15 @@ class DockerService:
             
             self.connect_container_to_network(settings.GAME_NETWORK_NAME, client_container_name)
 
+            # Ensure output directory exists and has proper permissions for client
+            container.exec_run("mkdir -p /app/output")
+            container.exec_run("chmod 755 /app/output")
+
             # Execute the command inside the container
             if sim:
-                exec_command = f"python main.py -H={host} --port={server_port} -s True"
+                exec_command = f"python main.py --host={host} --port={server_port} -s True"
             else:
-                exec_command = f"python main.py -H={host} --port={server_port}"
+                exec_command = f"python main.py --host={host} --port={server_port}"
             container.exec_run(exec_command, detach=True)
 
             logger.info(f"Client container {client_container_name} started.")
@@ -228,6 +236,48 @@ class DockerService:
     def get_game_server_container_name(self, port: int) -> str:
         """Get the container name for a game server on the specified port."""
         return f"game_server_{port}"
+        
+    def check_log_file_exists(self, container_name: str, log_path: str = "/app/output/game.log") -> bool:
+        """Check if a log file exists in a container."""
+        container = self._get_container(container_name)
+        if not container:
+            return False
+        
+        try:
+            exit_code, output = container.exec_run(f"test -f {log_path}")
+            return exit_code == 0
+        except Exception as e:
+            logger.error(f"Failed to check log file existence: {str(e)}")
+            return False
+    
+    def get_container_logs(self, container_name: str, tail: int = 50) -> str:
+        """Get logs from a container for debugging."""
+        container = self._get_container(container_name)
+        if not container:
+            return f"Container {container_name} not found"
+        
+        try:
+            logs = container.logs(tail=tail).decode("utf-8")
+            return logs
+        except Exception as e:
+            logger.error(f"Failed to get logs for container '{container_name}': {str(e)}")
+            return f"Error getting logs: {str(e)}"
+    
+    def get_log_file_content(self, container_name: str, log_path: str = "/app/output/game.log") -> str:
+        """Get the content of a log file from a container."""
+        container = self._get_container(container_name)
+        if not container:
+            return f"Container {container_name} not found"
+        
+        try:
+            exit_code, output = container.exec_run(f"cat {log_path}")
+            if exit_code == 0:
+                return output.decode("utf-8")
+            else:
+                return f"Failed to read log file (exit code: {exit_code})"
+        except Exception as e:
+            logger.error(f"Failed to get log file content: {str(e)}")
+            return f"Error reading log file: {str(e)}"
         
     def check_game_container_status(self, port: int, sim=False) -> GameStatus:
         """Check the status of a game container."""
