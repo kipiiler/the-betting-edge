@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
-from app.service.db.utils import create_admin_user, delete_username
+from app.service.db.utils import create_admin_user, delete_username, verify_user
 from unittest.mock import patch
 
 client = TestClient(app)
@@ -23,6 +23,7 @@ def authenticated_user():
     email = "user1@example.com"
     delete_username(username)
     register_user(username, password, email)
+    verify_user(username)
     token = login_user(username, password)
     yield {"token": token, "username": username}
     delete_username(username)
@@ -34,6 +35,7 @@ def authenticated_admin():
     email = "admin1@example.com"
     delete_username(username)
     create_admin_user(username, password, email)
+    verify_user(username)
     token = login_user(username, password)
     yield {"token": token, "username": username}
     delete_username(username)
@@ -116,6 +118,7 @@ def test_cannot_delete_other_submission(authenticated_user, mock_file_services):
     email2 = "user2@example.com"
     delete_username(username2)
     register_user(username2, password2, email2)
+    verify_user(username2)
     token2 = login_user(username2, password2)
 
     with patch("app.service.db.supabase.SupabaseBucketService.delete_file", return_value=None):
@@ -254,6 +257,7 @@ def test_cannot_mark_other_users_submission(authenticated_user, mock_file_servic
     username2, password2, email2 = "user2", "pass2", "user2@example.com"
     delete_username(username2)
     register_user(username2, password2, email2)
+    verify_user(username2)
     token2 = login_user(username2, password2)
 
     response = client.post("/submission/mark_final", json={"submission_id": submission_id_user1}, headers={"Authorization": f"Bearer {token2}"})
