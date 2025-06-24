@@ -35,7 +35,7 @@ class MailService:
     ):
         if not self.client:
             print(
-                f"Skipping email to {to_email} due to missing API key. Link: {verification_link}"
+                f"Skipping email to {to_email} due to missing API key."
             )
             return
 
