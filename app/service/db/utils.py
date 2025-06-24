@@ -28,3 +28,13 @@ def delete_token(token_id: str):
         if token:
             db.delete(token)
             db.commit()
+
+def verify_user(username: str):
+    with Session(engine) as session:
+        statement = select(User).where(User.username == username)
+        user = session.exec(statement).first()
+        if user:
+            user.is_verified = True
+            session.add(user)
+            session.commit()
+            session.refresh(user)
