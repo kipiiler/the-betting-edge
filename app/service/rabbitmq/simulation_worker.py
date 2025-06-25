@@ -2,6 +2,7 @@ import asyncio
 import base64
 import datetime
 import io
+import json
 import uuid
 import logging
 import traceback
@@ -118,11 +119,14 @@ class SimulationWorker(MQBaseWorker):
             Handle run_user message type.
             Start simulation run on the listed users
         """
+        # [TODO Overall] Check all exceptions ??
+        # [TODO Overall] Test each part of the code/logic & make sure the code works
+
         print(f"Running simulation for job ID: {data['job_id']}")
         job_id = data['job_id']
         users_list = data['users_list']
 
-        # Update the job db status to running
+        # Update the job db status to running --------------------------
         try:
             with Session(engine) as session:
                 job = session.exec(select(Job).where(Job.id == job_id)).first()
@@ -147,9 +151,9 @@ class SimulationWorker(MQBaseWorker):
             traceback.print_exc()
 
 
-        # Download final submission files from list of users
-        # [TODO] If file not found stop or cont for other users? (for now the code set to stop)
-        users_file = {}
+        # Download final submission files from list of users -----------------------------------
+        # [TODO] If file not found stop or cont for other users? (for now the code is set to stop)
+        users_file = {} # store users -> tarstream
         try:
             with Session(engine) as session:
                 for username in users_list:
@@ -163,7 +167,7 @@ class SimulationWorker(MQBaseWorker):
                     if not python_file_path or not packages_file_path:
                         raise Exception(f"Missing file path(s) for user {username}")
 
-                    # Download and store it to the map
+                    # Download from supabase and store it to the map
                     try:
                         python_file_bytes = bucket_service.download_file(python_file_path)
                         packages_file_bytes = bucket_service.download_file(packages_file_path)
@@ -187,7 +191,7 @@ class SimulationWorker(MQBaseWorker):
             return
 
 
-        # Test container setup with timeout protection for each user
+        # Test container setup with timeout protection for each user ------------------------------
         for username in users_list:
             current_time = datetime.datetime.now()
             random_number = uuid.uuid4()
@@ -242,7 +246,7 @@ class SimulationWorker(MQBaseWorker):
                 self.docker_service.stop_and_remove_container(client_test_container_name)
             
         
-        # Start game server
+        # Start game server ------------------------------------------------------------
         logger.info("Starting game server...")
         port = self.docker_service.generate_random_port()
         logger.info(f"Using port: {port}")
@@ -270,9 +274,10 @@ class SimulationWorker(MQBaseWorker):
             return
         
         containers = []
-        # Create container for each user
+        # Create container for each user -------------------------------------------------------------
         # [TODO] Just for loop all the users to create the container???
-        # [TODO] Also if less than 6 users, add bot or no? (for now the code doesn't add bot)
+        # [TODO] Is this even the right way to do it
+        # [TODO] Also if less than 6 users, add bot or no to make it 6 in total? (for now the code doesn't add bot)
         for username in users_list:
             user_bot_container_name = f"client_container_{port}_{username}"
             logger.info(f"Starting user container: {user_bot_container_name}")
@@ -326,9 +331,9 @@ class SimulationWorker(MQBaseWorker):
                     session.refresh(job)
                 return
 
-        # Monitor game progress
-        # [TODO] Double check everything
-        users_result = {}
+        # Monitor game progress -------------------------------------------------------------
+        # [TODO] Double check everything (haven't read the code in detail)
+        users_result = {} # store user -> score
 
         start_time = datetime.datetime.now()
         end_time = start_time + datetime.timedelta(seconds=settings.GAME_RUN_TIMEOUT)
@@ -358,14 +363,16 @@ class SimulationWorker(MQBaseWorker):
                         # get the username
                         parts = user_bot_container_name.split('_')
                         username = parts[-1]
-
+                        
+                        # Store user's score
                         users_result[username] = score
 
                     with Session(engine) as session:
-                        # [TODO] Store result_data in user -> result mapping format
                         logger.info("Game completed successfully.")
                         job.status = JobStatus.FINISHED
-                        job.result_data = score
+                        # Store result_data in user -> result mapping format
+                        # [TODO] Check if the json result format is as expected
+                        job.result_data = json.dumps(users_result)
                         session.add(job)
                         session.commit()
                         session.refresh(job)
@@ -395,6 +402,25 @@ class SimulationWorker(MQBaseWorker):
                 session.add(job)
                 session.commit()
                 session.refresh(job)
+        
+        # Teardown -----------------------------------------------------
+        # [TODO] Haven't read the code yet, I need to check if there is anything I should change
+        containers.append(game_server_name)
+        
+        logger.info("Cleaning up containers...")
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            futures = [executor.submit(self.docker_service.stop_and_remove_container, name) for name in containers]
+            for future in futures:
+                try:
+                    future.result(timeout=30)  # 30 second timeout for cleanup
+                except FutureTimeoutError:
+                    logger.error("Container cleanup timed out")
+                except Exception as e:
+                    logger.error(f"Error tearing down: {e}")
+
+        self.docker_service.release_port(port) 
+        logger.info(f"Released port {port}")
+        logger.info(f"Simulation task {data['job_id']} completed.")
 
         
 
