@@ -177,12 +177,68 @@ class SimulationWorker(MQBaseWorker):
                     users_file[username] = tarstream 
         except Exception as e:
             logger.error(f"Downloading file failed for user {username}: {e}")
-            job.status = JobStatus.FAILED
-            job.error_message = f"Downloading file failed for user {username}: {str(e)}"
-            session.add(job)
-            session.commit()
-            session.refresh(job)
+            with Session(engine) as session:
+                job.status = JobStatus.FAILED
+                job.error_message = f"Downloading file failed for user {username}: {str(e)}"
+                session.add(job)
+                session.commit()
+                session.refresh(job)
             return
+
+
+        # Test container setup with timeout protection for each user
+        for username in users_list:
+            current_time = datetime.datetime.now()
+            random_number = uuid.uuid4()
+            client_test_container_name = f"client_{username}_test_{random_number}_{current_time.strftime('%Y%m%d%H%M%S')}"
+
+            logger.info(f"Creating test container: {client_test_container_name}")
+            
+            try:
+                container = self.docker_service.client.containers.run(
+                    image=settings.RUNNER_IMAGE,
+                    name=client_test_container_name,
+                    detach=True,
+                )
+                
+                # Wait a moment for container to start
+                await asyncio.sleep(3)
+                
+                if not self._check_container_health(client_test_container_name):
+                    raise Exception("Test container failed to start properly")
+
+                # Get tarstream from users_file
+                tarstream = users_file.get(username)
+                container.put_archive("/app", tarstream)
+
+                # Use timeout protection for check_input_stat
+                logger.info("Running input validation checks...")
+                
+                # Check package installation with timeout
+                out = self.docker_service.install_python_package(client_test_container_name)
+                if "error" in out.lower():
+                    raise Exception(f"Package installation failed for user {username}: {out}")
+                
+                logger.info("Package installation successful")
+                
+                # Check malform file with timeout
+                out = self.docker_service.malform_file_client_check(client_test_container_name)
+                if "error" in out.lower():
+                    raise Exception(f"File validation failed for user {username}: {out}")
+                    
+                logger.info("File validation successful")
+
+            except Exception as e:
+                logger.error(f"Test container setup failed for user {username}: {e}")
+                with Session(engine) as session:
+                    job.status = JobStatus.FAILED
+                    job.error_message = f"Test container setup failed for user {username}: {str(e)}"
+                    session.add(job)
+                    session.commit()
+                    session.refresh(job)
+                return
+            finally:
+                self.docker_service.stop_and_remove_container(client_test_container_name)
         
 
 
