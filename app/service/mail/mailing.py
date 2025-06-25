@@ -16,7 +16,7 @@ def render_template(template_name_with_folder: str, **context) -> str:
         template = jinja_env.get_template(template_name_with_folder)
         return template.render(**context)
     except Exception as e:
-        print(f"ERROR: Failed to render Jinja2 template {template_name_with_folder}: {e}")
+        logging.error(f"Failed to render Jinja2 template {template_name_with_folder}: {e}")
         raise
 
 
