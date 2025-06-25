@@ -3,6 +3,8 @@ import base64
 import datetime
 import io
 import uuid
+import logging
+import traceback
 
 from sqlmodel import Session
 from app.config.setting import settings
@@ -12,12 +14,23 @@ from app.models.rabbit_message import SimulationMessageType
 from app.models.submission import Submission
 from app.service.docker.main import DockerService
 from app.service.rabbitmq.base_worker import MQBaseWorker
+from app.service.db.supabase import SupabaseBucketService
 from sqlmodel import select
+from dotenv import load_dotenv
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
 from app.service.db.postgres import engine
-from app.utils.file import check_input_stat, clone_bytes
+from app.utils.file import check_input_stat, clone_bytes, create_tar_from_files
+
+# Get supabase bucket
+load_dotenv()
+SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET")
+bucket_service = SupabaseBucketService(SUPABASE_BUCKET)  # Your Supabase bucket name
+
+# Set up logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 class SimulationWorker(MQBaseWorker):
     """
@@ -26,17 +39,18 @@ class SimulationWorker(MQBaseWorker):
 
     def __init__(self, name):
         super().__init__("simulation_queue", name)
+        self.docker_service = DockerService()
 
     async def process_message(self, data: dict):
         """
         Process the incoming message.
         This method should be implemented by subclasses.
         """
-        print(f"Processing simulation task: {data['job_id']} from {self.name}")
+        logger.info(f"Processing simulation task: {data['job_id']} from {self.name}")
 
         message_type = data['type']
 
-        print(f"Message type: {message_type}")
+        logger.info(f"Message type: {message_type}")
 
         handlers = {
             SimulationMessageType.RUN.value: self._handle_run,
@@ -48,9 +62,56 @@ class SimulationWorker(MQBaseWorker):
         if handler:
             await handler(data)
         else:
-            print(f"Unknown message type: {message_type}")
+            logger.error(f"Unknown message type: {message_type}")
 
+    async def _safe_exec_run(self, container, command, timeout_seconds=30):
+        """Execute command in container with timeout protection."""
+        try:
+            logger.info(f"Executing command in container {container.name}: {command}")
+            
+            # Use asyncio.wait_for to add timeout
+            loop = asyncio.get_event_loop()
+            future = loop.run_in_executor(None, lambda: container.exec_run(command))
+            
+            try:
+                exit_code, output = await asyncio.wait_for(future, timeout=timeout_seconds)
+                output_text = output.decode("utf-8") if output else ""
+                logger.info(f"Command completed with exit code {exit_code}: {output_text[:200]}...")
+                return exit_code, output_text
+            except asyncio.TimeoutError:
+                logger.error(f"Command timed out after {timeout_seconds} seconds: {command}")
+                return -1, f"Command timed out after {timeout_seconds} seconds"
+                
+        except Exception as e:
+            logger.error(f"Command execution failed: {e}")
+            return -1, str(e)
 
+    def _check_container_health(self, container_name: str) -> bool:
+        """Check if container is running and healthy."""
+        try:
+            container = self.docker_service._get_container(container_name)
+            if not container:
+                logger.error(f"Container {container_name} not found")
+                return False
+            
+            container.reload()  # Refresh container state
+            status = container.status
+            logger.info(f"Container {container_name} status: {status}")
+            
+            if status != "running":
+                # Get container logs for debugging
+                try:
+                    logs = container.logs(tail=50).decode("utf-8")
+                    logger.error(f"Container {container_name} logs: {logs}")
+                except Exception as e:
+                    logger.error(f"Failed to get logs for {container_name}: {e}")
+                return False
+            
+            return True
+        except Exception as e:
+            logger.error(f"Health check failed for {container_name}: {e}")
+            return False
+        
     async def _handle_run_user(self, data: dict):
         """
             Handle run_user message type.
@@ -58,38 +119,70 @@ class SimulationWorker(MQBaseWorker):
         """
         print(f"Running simulation for job ID: {data['job_id']}")
         job_id = data['job_id']
+        users_list = data['users_list']
 
+        # Update the job db status to running
         try:
             with Session(engine) as session:
-                # update job status on DB
-                job = session.exec(select(Job).where(Job.id == job_id, Job.username == data['username'])).first()
-                print(f"Queried job: {job}")
+                job = session.exec(select(Job).where(Job.id == job_id)).first()
+                logger.info(f"Queried job: {job}")
                 if not job:
-                    print(f"Job ID {job_id} not found in the database.")
+                    logger.error(f"Job ID {job_id} not found in the database.")
                     return
 
                 job.status = JobStatus.RUNNING
                 session.add(job)
-                session.commit()
-                session.refresh(job)
-                print("Added job with updated status, about to commit...")
+                logger.info("Added job with updated status, about to commit...")
 
-                # get all submissions based on the user on the table and print it out
-                users_list = data['users_list']
-                for username in users_list:
-                    submission = session.exec(select(Submission).where(Submission.username == username, Submission.final == True)).first()
-                    # get their package_file and player_file
-                    print(f"User: {username} submission_id: {submission.id} player_file: {submission.player_file} package_file: {submission.package_file}")
-
-                # return the result
-                job.status = JobStatus.FINISHED
-                job.result_data = 1 # temporary result cause /sim/status return result_data as int
-                session.add(job)
-                session.commit()
-                session.refresh(job)
-
+                try:
+                    session.commit()
+                    logger.info("Commit succeeded")
+                    session.refresh(job)
+                except Exception as e:
+                    logger.error(f"❌ Commit failed: {e}")
+                    traceback.print_exc()
         except Exception as e:
-            print(f"❌ Outer DB error: {e}")
+            logger.error(f"❌ Outer DB error: {e}")
+            traceback.print_exc()
+
+
+        # Download final submission files from list of users
+        # [TODO] If file not found stop or cont for other users? (for now the code set to stop)
+        users_file = {}
+        try:
+            with Session(engine) as session:
+                for username in users_list:
+                    #  Get file path (Assume that there is only one final submission allowed)
+                    python_file_path = session.exec(select(Submission.player_file).
+                        where(Submission.username == username, Submission.final == True)).first()
+                    packages_file_path = session.exec(select(Submission.package_file).
+                        where(Submission.username == username, Submission.final == True)).first()
+                    
+                    # file check
+                    if not python_file_path or not packages_file_path:
+                        raise Exception(f"Missing file path(s) for user {username}")
+
+                    # Download and store it to the map
+                    try:
+                        python_file_bytes = bucket_service.download_file(python_file_path)
+                        packages_file_bytes = bucket_service.download_file(packages_file_path)
+                    except Exception as e:
+                        raise Exception(f"Download failed for user {username}: {e}") from e
+
+
+                    tarstream = create_tar_from_files(
+                        {"player.py": python_file_bytes, "requirements.txt": packages_file_bytes}
+                    )
+
+                    users_file[username] = tarstream 
+        except Exception as e:
+            logger.error(f"Downloading file failed for user {username}: {e}")
+            job.status = JobStatus.FAILED
+            job.error_message = f"Downloading file failed for user {username}: {str(e)}"
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            return
         
 
 
@@ -98,139 +191,213 @@ class SimulationWorker(MQBaseWorker):
         """
         Handle the run message type.
         """
-        print(f"Running simulation for job ID: {data['job_id']}")
+        logger.info(f"Running simulation for job ID: {data['job_id']}")
 
-        # with Session
-
-        # Example of extracting a file from a tar archive
+        # Extract and decode tarstream
         tar_encoded = data["tarstream"]
         tar_bytes = base64.b64decode(tar_encoded)
         tarstream = io.BytesIO(tar_bytes)
-
         tarstream_clone = clone_bytes(tarstream)
 
-        print("Decoded tarstream successfully.")
+        logger.info("Decoded tarstream successfully.")
 
         job_id = data["job_id"]
-        import traceback
 
         try:
             with Session(engine) as session:
                 job = session.exec(select(Job).where(Job.id == job_id)).first()
-                print(f"Queried job: {job}")
+                logger.info(f"Queried job: {job}")
                 if not job:
-                    print(f"Job ID {job_id} not found in the database.")
+                    logger.error(f"Job ID {job_id} not found in the database.")
                     return
 
                 job.status = JobStatus.RUNNING
                 session.add(job)
-                print("Added job with updated status, about to commit...")
+                logger.info("Added job with updated status, about to commit...")
 
                 try:
                     session.commit()
-                    print("Commit succeeded")
+                    logger.info("Commit succeeded")
                     session.refresh(job)
                 except Exception as e:
-                    print(f"❌ Commit failed: {e}")
+                    logger.error(f"❌ Commit failed: {e}")
                     traceback.print_exc()
         except Exception as e:
-            print(f"❌ Outer DB error: {e}")
+            logger.error(f"❌ Outer DB error: {e}")
             traceback.print_exc()
 
-
-        docker_service = DockerService()
+        # Test container setup with timeout protection
         current_time = datetime.datetime.now()
-        random_number = uuid.uuid4() # Generate a random number
+        random_number = uuid.uuid4()
         client_test_container_name = f"client_test_{random_number}_{current_time.strftime('%Y%m%d%H%M%S')}"
 
-        container = docker_service.client.containers.run(
-            image=settings.RUNNER_IMAGE,
-            name=client_test_container_name,
-            detach=True,
-        )
+        logger.info(f"Creating test container: {client_test_container_name}")
+        
+        try:
+            container = self.docker_service.client.containers.run(
+                image=settings.RUNNER_IMAGE,
+                name=client_test_container_name,
+                detach=True,
+            )
+            
+            # Wait a moment for container to start
+            await asyncio.sleep(3)
+            
+            if not self._check_container_health(client_test_container_name):
+                raise Exception("Test container failed to start properly")
 
-        container.put_archive("/app", tarstream)
+            container.put_archive("/app", tarstream)
 
-        ok, err = check_input_stat(docker_service, client_test_container_name)
+            # Use timeout protection for check_input_stat
+            logger.info("Running input validation checks...")
+            
+            # Check package installation with timeout
+            out = self.docker_service.install_python_package(client_test_container_name)
+            if "error" in out.lower():
+                raise Exception(f"Package installation failed: {out}")
+            
+            logger.info("Package installation successful")
+            
+            # Check malform file with timeout
+            out = self.docker_service.malform_file_client_check(client_test_container_name)
+            if "error" in out.lower():
+                raise Exception(f"File validation failed: {out}")
+                
+            logger.info("File validation successful")
 
-        if not ok:
+        except Exception as e:
+            logger.error(f"Test container setup failed: {e}")
             with Session(engine) as session:
-                # update to failed status
                 job.status = JobStatus.FAILED
-                job.error_message = str(err)
+                job.error_message = f"Test container setup failed: {str(e)}"
                 session.add(job)
                 session.commit()
                 session.refresh(job)
-                return
+            return
+        finally:
+            self.docker_service.stop_and_remove_container(client_test_container_name)
+
+        # Start game server
+        logger.info("Starting game server...")
+        port = self.docker_service.generate_random_port()
+        logger.info(f"Using port: {port}")
+
+        try:
+            success = self.docker_service.start_game_server(port, sim=True)
+            if not success:
+                raise Exception("Failed to start game server")
             
-        print(f"Checked input stat successfully: {ok}")
-
-        docker_service.stop_and_remove_container(client_test_container_name)
-
-        # run the simulation
-
-        print("Starting game server...")
-
-        port = docker_service.generate_random_port()
-
-        docker_service.start_game_server(port, sim=True)
-
-        game_server_name=docker_service.get_game_server_container_name(port)
+            # Wait for game server to start
+            await asyncio.sleep(5)
+            
+            game_server_name = self.docker_service.get_game_server_container_name(port)
+            if not self._check_container_health(game_server_name):
+                raise Exception("Game server container is not healthy")
+                
+        except Exception as e:
+            logger.error(f"Game server setup failed: {e}")
+            with Session(engine) as session:
+                job.status = JobStatus.FAILED
+                job.error_message = f"Game server setup failed: {str(e)}"
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+            return
 
         username = data["username"]
-
-
         containers = []
+
+        # Start bot containers
+        logger.info("Starting bot containers...")
         for i in range(settings.BOT_NUMBER_PER_GAME_SIMULATION):
-            containers.append(f"client_container_{port}_{username}_bot{i}")
-            docker_service.start_client_container(game_server_name, port, f"{username}_bot{i}", sim=True)
+            bot_container_name = f"client_container_{port}_{username}_bot{i}"
+            containers.append(bot_container_name)
+            
+            try:
+                success = self.docker_service.start_client_container(game_server_name, port, f"{username}_bot{i}", sim=True)
+                if not success:
+                    logger.error(f"Failed to start bot container {bot_container_name}")
+                else:
+                    await asyncio.sleep(1)  # Small delay between container starts
+                    if not self._check_container_health(bot_container_name):
+                        logger.error(f"Bot container {bot_container_name} is not healthy")
+            except Exception as e:
+                logger.error(f"Error starting bot container {bot_container_name}: {e}")
 
+        # Start user container
         user_bot_container_name = f"client_container_{port}_{username}"
+        logger.info(f"Starting user container: {user_bot_container_name}")
 
-        user_container = docker_service.client.containers.run(
-            image=settings.RUNNER_IMAGE,
-            detach=True,
-            name=user_bot_container_name,
-        )
+        try:
+            user_container = self.docker_service.client.containers.run(
+                image=settings.RUNNER_IMAGE,
+                detach=True,
+                name=user_bot_container_name,
+            )
+            
+            await asyncio.sleep(2)
+            
+            if not self._check_container_health(user_bot_container_name):
+                raise Exception("User container failed to start properly")
 
-        user_container.put_archive("/app", tarstream_clone)
+            user_container.put_archive("/app", tarstream_clone)
 
-        docker_service.connect_container_to_network(
-            settings.GAME_NETWORK_NAME, user_bot_container_name
-        )
+            self.docker_service.connect_container_to_network(
+                settings.GAME_NETWORK_NAME, user_bot_container_name
+            )
 
-        # install the packages
-        out = docker_service.install_python_package(user_bot_container_name)
-        if "error" in out.lower():
+            # Install packages with timeout protection
+            logger.info("Installing Python packages...")
+            out = self.docker_service.install_python_package(user_bot_container_name)
+            if "error" in out.lower():
+                raise Exception(f"Package installation failed: {out}")
+                
+            logger.info("Package installation successful")
+
+            # Execute the player bot
+            exec_command = f"python main.py --host={game_server_name} --port={port} -s True"
+            logger.info(f"Executing user bot: {exec_command}")
+            
+            # Use timeout protection for user bot execution
+            exit_code, output = await self._safe_exec_run(user_container, exec_command, timeout_seconds=60)
+            if exit_code != 0:
+                logger.error(f"User bot execution failed: {output}")
+
+        except Exception as e:
+            logger.error(f"User container setup failed: {e}")
             with Session(engine) as session:
-                # update to failed status
                 job.status = JobStatus.FAILED
-                job.error_message = str(out)
+                job.error_message = f"User container setup failed: {str(e)}"
                 session.add(job)
                 session.commit()
                 session.refresh(job)
-                return
+            return
 
-        # excute the player bot
-        exec_command = f"python main.py -H={game_server_name} --port={port} -s True"
-        user_container.exec_run(exec_command, detach=True)
-
+        # Monitor game progress
         start_time = datetime.datetime.now()
         end_time = start_time + datetime.timedelta(seconds=settings.GAME_RUN_TIMEOUT)
-
         game_completed = False
         error = False
 
-        print("Running simulation...")
+        logger.info("Running simulation...")
+        check_count = 0
+        
         while datetime.datetime.now() < end_time:
             try:
-                print("Checking game container status...")
-                stat = docker_service.check_game_container_status(port, sim=True)
+                check_count += 1
+                logger.info(f"Checking game container status (attempt {check_count})...")
+                
+                # Check if all containers are still healthy
+                if not self._check_container_health(game_server_name):
+                    raise Exception("Game server container died")
+                    
+                stat = self.docker_service.check_game_container_status(port, sim=True)
+                logger.info(f"Game status: {stat}")
+                
                 if stat == GameStatus.COMPLETED:
-                    score = docker_service.get_client_score(user_bot_container_name)
+                    score = self.docker_service.get_client_score(user_bot_container_name)
                     with Session(engine) as session:
-                        # update to completed status
-                        print("Game completed successfully.")
+                        logger.info("Game completed successfully.")
                         job.status = JobStatus.FINISHED
                         job.result_data = score
                         session.add(job)
@@ -238,11 +405,14 @@ class SimulationWorker(MQBaseWorker):
                         session.refresh(job)
                     game_completed = True
                     break
-                await asyncio.sleep(1) 
+                elif stat == GameStatus.NON_EXISTENT:
+                    raise Exception("Game server status check failed")
+                    
+                await asyncio.sleep(5)  # Check every 5 seconds instead of 1
+                
             except Exception as e:
+                logger.error(f"Error during game execution: {e}")
                 with Session(engine) as session:
-                    # update to failed status
-                    print(f"Error during game execution: {e}")
                     job.status = JobStatus.FAILED
                     job.error_message = str(e)
                     session.add(job)
@@ -250,33 +420,34 @@ class SimulationWorker(MQBaseWorker):
                     session.refresh(job)
                 error = True
                 break
-            await asyncio.sleep(1) 
 
-        if not game_completed and error:
+        if not game_completed and not error:
+            logger.error("Game run timed out.")
             with Session(engine) as session:
-                # update to timeout status
-                print("Game run timed out.")
                 job.status = JobStatus.FAILED
                 job.error_message = "Game run timed out."
                 session.add(job)
                 session.commit()
                 session.refresh(job)
 
-        # teardown all containers
+        # Teardown all containers
         containers.append(user_bot_container_name)
         containers.append(game_server_name)
         
+        logger.info("Cleaning up containers...")
         with ThreadPoolExecutor(max_workers=5) as executor:
-            futures = [executor.submit(docker_service.stop_and_remove_container, name) for name in containers]
+            futures = [executor.submit(self.docker_service.stop_and_remove_container, name) for name in containers]
             for future in futures:
                 try:
-                    future.result()
+                    future.result(timeout=30)  # 30 second timeout for cleanup
+                except FutureTimeoutError:
+                    logger.error("Container cleanup timed out")
                 except Exception as e:
-                    print(f"Error tearing down: {e}")
+                    logger.error(f"Error tearing down: {e}")
 
-        docker_service.release_port(port) 
-        print(f"Released port {port}")
-        print(f"Simulation task {data['job_id']} completed.")
+        self.docker_service.release_port(port) 
+        logger.info(f"Released port {port}")
+        logger.info(f"Simulation task {data['job_id']} completed.")
 
 
 
