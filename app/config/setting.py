@@ -33,5 +33,6 @@ class Settings(BaseSettings):
     MAIL_FROM_EMAIL: str = os.getenv("MAIL_FROM_EMAIL", "no-mail@atc.com")
     REDIS_URL: str = os.getenv("REDIS_URL", "redis")
     API_URL: str = os.getenv("API_URL", "http://localhost:8002")
+    FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
 
 settings = Settings()
