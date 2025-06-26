@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import datetime
+from http.client import HTTPException
 import io
 import uuid
 from typing import List, Tuple, Annotated, Union
@@ -224,11 +225,9 @@ async def async_run_user_simulation(
     """
 
     # Check num of users in the list to be a maximum of 6
-    if len(users_list) > 6:
-        return ErrorResponse(
-            error = "Maximum of 6 users allowed in users_list",
-            status_code=status.HTTP_400_BAD_REQUEST
-        )
+    # [TODO] fix this to exactly 6 and put it in config.py or check if there is any var that stores the amount of user
+    if len(users_list) != settings.NUM_PLAYERS_PER_GAME:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Must have 6 users in users_list")
 
 
     # Check whether all users is valid
@@ -236,23 +235,16 @@ async def async_run_user_simulation(
         for username in users_list:
             temp_user = session.exec(select(User).where(User.username == username)).first()
             if not temp_user:
-                return ErrorResponse(
-                    error= username + " not found",
-                    status_code=status.HTTP_404_NOT_FOUND,
-                )
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{username} not found")
             
             temp_sub = session.exec(select(Submission).where(Submission.username == username, Submission.final == True)).first()
             if not temp_sub:
-                return ErrorResponse(
-                    error=f"Final submission for user {username} not found",
-                    status_code=status.HTTP_404_NOT_FOUND
-                )
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Final submission for user {username} not found")
 
 
     # Create the job and add it to the DB
     job_id = str(uuid.uuid4())
     with Session(engine) as session:
-        print("user testing: " + user.username)
         job = Job(id=job_id, username=user.username, status=JobStatus.PENDING)
         session.add(job)
         session.commit()

@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     GAME_NETWORK_NAME: str = "husky_game_network"
 
     BOT_NUMBER_PER_GAME_SIMULATION: int = 5
+    NUM_PLAYERS_PER_GAME: int = 6
 
     RABBITMQ_URL    : str = "amqp://guest:guest@rabbit-mq:5672/"
     WORKER_RETRY_COUNT: int = 3

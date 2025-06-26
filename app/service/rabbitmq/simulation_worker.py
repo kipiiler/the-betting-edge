@@ -3,6 +3,7 @@ import base64
 import datetime
 import io
 import json
+from types import SimpleNamespace
 import uuid
 import logging
 import traceback
@@ -26,6 +27,7 @@ from app.service.db.postgres import engine
 from app.utils.file import check_input_stat, clone_bytes, create_tar_from_files
 
 # Get supabase bucket
+# [TODO] check if any other file have load SUPABASE_BUCKET before
 load_dotenv()
 SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET")
 bucket_service = SupabaseBucketService(SUPABASE_BUCKET)  # Your Supabase bucket name
@@ -154,6 +156,7 @@ class SimulationWorker(MQBaseWorker):
         # Download final submission files from list of users -----------------------------------
         # [TODO] If file not found stop or cont for other users? (for now the code is set to stop)
         users_file = {} # store users -> tarstream
+        REQUIRED_KEYWORDS = ["SimplePlayer", "on_start", "on_round_start", "get_action", "on_end_round", "on_end_game"]
         try:
             with Session(engine) as session:
                 for username in users_list:
@@ -166,7 +169,7 @@ class SimulationWorker(MQBaseWorker):
                     # file path check
                     if not python_file_path or not packages_file_path:
                         raise Exception(f"Missing file path(s) for user {username}")
-
+                            
                     # Download from supabase and store it to the map
                     try:
                         python_file_bytes = bucket_service.download_file(python_file_path)
@@ -174,10 +177,29 @@ class SimulationWorker(MQBaseWorker):
                     except Exception as e:
                         raise Exception(f"Download failed for user {username}: {e}") from e
 
+                    with open("player.py", "wb") as f:
+                        f.write(python_file_bytes)
 
-                    tarstream = create_tar_from_files(
-                        {"player.py": python_file_bytes, "requirements.txt": packages_file_bytes}
-                    )
+                    with open("requirements.txt", "wb") as f:
+                        f.write(packages_file_bytes)
+                    
+                    # Check required keywords in player.py
+                    try:
+                        with open("player.py", "r") as f:
+                            content = f.read()
+
+                        for keyword in REQUIRED_KEYWORDS:
+                            if keyword not in content:
+                                raise Exception(f"Missing required keyword: '{keyword}'")
+                    except Exception as e:
+                        raise Exception(f"Couldn't read python file or missing keywords for user {username}: {e}")
+
+                    
+                    with open("player.py", "rb") as player_file, open("requirements.txt", "rb") as packages_file:
+                        tarstream = create_tar_from_files({
+                            "player.py": SimpleNamespace(file=player_file),
+                            "requirements.txt": SimpleNamespace(file=packages_file)
+                        })
 
                     users_file[username] = tarstream 
         except Exception as e:
@@ -189,61 +211,6 @@ class SimulationWorker(MQBaseWorker):
                 session.commit()
                 session.refresh(job)
             return
-
-
-        # Test container setup with timeout protection for each user ------------------------------
-        for username in users_list:
-            current_time = datetime.datetime.now()
-            random_number = uuid.uuid4()
-            client_test_container_name = f"client_{username}_test_{random_number}_{current_time.strftime('%Y%m%d%H%M%S')}"
-
-            logger.info(f"Creating test container: {client_test_container_name}")
-            
-            try:
-                container = self.docker_service.client.containers.run(
-                    image=settings.RUNNER_IMAGE,
-                    name=client_test_container_name,
-                    detach=True,
-                )
-                
-                # Wait a moment for container to start
-                await asyncio.sleep(3)
-                
-                if not self._check_container_health(client_test_container_name):
-                    raise Exception("Test container failed to start properly")
-
-                # Get tarstream from users_file
-                tarstream = users_file.get(username)
-                container.put_archive("/app", tarstream)
-
-                # Use timeout protection for check_input_stat
-                logger.info("Running input validation checks...")
-                
-                # Check package installation with timeout
-                out = self.docker_service.install_python_package(client_test_container_name)
-                if "error" in out.lower():
-                    raise Exception(f"Package installation failed for user {username}: {out}")
-                
-                logger.info("Package installation successful")
-                
-                # Check malform file with timeout
-                out = self.docker_service.malform_file_client_check(client_test_container_name)
-                if "error" in out.lower():
-                    raise Exception(f"File validation failed for user {username}: {out}")
-                    
-                logger.info("File validation successful")
-
-            except Exception as e:
-                logger.error(f"Test container setup failed for user {username}: {e}")
-                with Session(engine) as session:
-                    job.status = JobStatus.FAILED
-                    job.error_message = f"Test container setup failed for user {username}: {str(e)}"
-                    session.add(job)
-                    session.commit()
-                    session.refresh(job)
-                return
-            finally:
-                self.docker_service.stop_and_remove_container(client_test_container_name)
             
         
         # Start game server ------------------------------------------------------------
@@ -275,9 +242,6 @@ class SimulationWorker(MQBaseWorker):
         
         containers = []
         # Create container for each user -------------------------------------------------------------
-        # [TODO] Just for loop all the users to create the container???
-        # [TODO] Is this even the right way to do it
-        # [TODO] Also if less than 6 users, add bot or no to make it 6 in total? (for now the code doesn't add bot)
         for username in users_list:
             user_bot_container_name = f"client_container_{port}_{username}"
             logger.info(f"Starting user container: {user_bot_container_name}")
@@ -317,6 +281,7 @@ class SimulationWorker(MQBaseWorker):
                 logger.info(f"Executing user bot: {exec_command}")
                 
                 # Use timeout protection for user bot execution
+                # [TODO] set the timer out from the _safe_exec_run, so don't make it run, 60 s, run, 60 s (make it similar to run the bot)
                 exit_code, output = await self._safe_exec_run(user_container, exec_command, timeout_seconds=60)
                 if exit_code != 0:
                     logger.error(f"User bot execution failed: {output}")
@@ -371,7 +336,6 @@ class SimulationWorker(MQBaseWorker):
                         logger.info("Game completed successfully.")
                         job.status = JobStatus.FINISHED
                         # Store result_data in user -> result mapping format
-                        # [TODO] Check if the json result format is as expected
                         job.result_data = json.dumps(users_result)
                         session.add(job)
                         session.commit()
@@ -404,11 +368,10 @@ class SimulationWorker(MQBaseWorker):
                 session.refresh(job)
         
         # Teardown -----------------------------------------------------
-        # [TODO] Haven't read the code yet, I need to check if there is anything I should change
         containers.append(game_server_name)
         
         logger.info("Cleaning up containers...")
-        with ThreadPoolExecutor(max_workers=5) as executor:
+        with ThreadPoolExecutor(max_workers=7) as executor:
             futures = [executor.submit(self.docker_service.stop_and_remove_container, name) for name in containers]
             for future in futures:
                 try:
