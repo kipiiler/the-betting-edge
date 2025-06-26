@@ -1,4 +1,4 @@
-# app/deps/auth_dep.py
+# app/middleware/auth.py
 
 from fastapi import Request, HTTPException, status, Depends
 from sqlmodel import Session, select

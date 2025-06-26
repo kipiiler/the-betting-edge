@@ -9,6 +9,8 @@ from fastapi import (
     Request,
     status as http_status,
 )
+
+from fastapi.responses import RedirectResponse
 from passlib.hash import bcrypt
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
@@ -198,12 +200,17 @@ async def resend_verification_email(user: User = Depends(get_current_user)):
             status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="This account is already verified."
         )
-    await _send_verification_email(user)
+    _send_verification_email(user)
     return MessageResponse(message="A new verification email has been sent.")
 
-@router.get("/verify-email/{verification_token}", response_model=MessageResponse)
+@router.get("/verify-email/{verification_token}",
+            summary="Verify user's email address and redirect",
+            status_code=http_status.HTTP_307_TEMPORARY_REDIRECT,
+            responses={400: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
 async def verify_email(verification_token: str):
     username = redis_service.get(f"verification:{verification_token}")
+    success_url = f"{settings.FRONTEND_URL.strip('/')}/verification-success"
     if not username:
         raise HTTPException(
             status_code=http_status.HTTP_400_BAD_REQUEST,
@@ -219,7 +226,7 @@ async def verify_email(verification_token: str):
             )
         
         if user.is_verified:
-             return MessageResponse(message="Email already verified. You can now log in.")
+             return RedirectResponse(url=success_url)
         
         user.is_verified = True
         db.add(user)
@@ -227,7 +234,7 @@ async def verify_email(verification_token: str):
 
         redis_service.remove(f"verification:{verification_token}")
 
-    return MessageResponse(message="Email verified successfully. You can now access all services.")
+    return RedirectResponse(url=success_url)
 
 @router.get(
     "/whoami",
