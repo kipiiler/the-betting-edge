@@ -1,7 +1,7 @@
 import os
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status
 from pydantic import BaseModel
-from sqlmodel import Session
+from sqlmodel import Session, select, func
 from app.api.routes.auth import ErrorResponse
 from app.middleware.auth import require_user, require_admin
 from app.models.submission import Submission
@@ -10,7 +10,6 @@ from app.service.db.supabase import SupabaseBucketService
 import uuid
 from dotenv import load_dotenv
 
-from sqlmodel import select
 from app.service.db.postgres import engine
 from app.service.docker.main import DockerService
 from app.config.setting import settings
@@ -55,8 +54,8 @@ async def upload_file(
     
     # Check if user past the limit of 5 files in our db
     with Session(engine) as session:
-        results = session.exec(select(Submission).where(Submission.username == user.username)).all()
-        if len(results) >= 5:
+        submission_count = session.exec(select(func.count()).where(Submission.username == user.username)).one()
+        if submission_count >= 5:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="You have reached the limit of 5 submissions, please delete one to upload a new one",
