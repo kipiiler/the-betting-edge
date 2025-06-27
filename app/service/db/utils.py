@@ -30,6 +30,7 @@ def delete_token(token_id: str):
             db.commit()
 
 def verify_user(username: str):
+    """Finds a user by username and sets their `is_verified` flag to True."""
     with Session(engine) as session:
         statement = select(User).where(User.username == username)
         user = session.exec(statement).first()
