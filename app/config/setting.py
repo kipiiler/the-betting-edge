@@ -34,5 +34,6 @@ class Settings(BaseSettings):
     REDIS_URL: str = os.getenv("REDIS_URL", "redis")
     API_URL: str = os.getenv("API_URL", "http://localhost:8002")
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    VERIFIED_TOKEN_TTL: int = 30*60
 
 settings = Settings()
