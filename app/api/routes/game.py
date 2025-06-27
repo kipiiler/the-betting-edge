@@ -3,8 +3,9 @@ import base64
 import datetime
 from http.client import HTTPException
 import io
+import json
 import uuid
-from typing import List, Tuple, Annotated, Union
+from typing import Any, Dict, List, Tuple, Annotated, Union
 
 from fastapi import (
     APIRouter,
@@ -12,6 +13,8 @@ from fastapi import (
     File,
     UploadFile,
     status,
+    HTTPException,
+    Body
 )
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
@@ -73,7 +76,7 @@ class JobStatusResponse(BaseModel):
         example="Job status retrieved successfully",
     )
     error: str | None = Field(None, example=None)
-    result_data: int | None = Field(None, example=None)
+    result_data: Dict[str, int] | None = Field(None, example=None)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Router
@@ -201,7 +204,7 @@ async def get_job_status(
             message="Job status retrieved successfully",
             status_code=status.HTTP_200_OK,
             error=None if job.status != JobStatus.FAILED else job.error_message,
-            result_data=None if job.status != JobStatus.FINISHED else job.result_data,
+            result_data=None if job.status != JobStatus.FINISHED else json.loads(job.result_data),
         )
 
 
@@ -212,20 +215,20 @@ async def get_job_status(
     status_code=status.HTTP_200_OK,
     responses={
         400: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
     },
 )
 async def async_run_user_simulation(
-    users_list: List[str],
+    users_list: List[str] = Body(...),
     user: User = Depends(require_admin)
 ):
     """
-        Retrive files associated with each user from the provided list of users.
-        Users in the list must be valid
+        Queue a run between 6 users.
+        Users in the list must be valid and must have final submission.
     """
 
     # Check num of users in the list to be a maximum of 6
-    # [TODO] fix this to exactly 6 and put it in config.py or check if there is any var that stores the amount of user
     if len(users_list) != settings.NUM_PLAYERS_PER_GAME:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Must have 6 users in users_list")
 

@@ -27,8 +27,6 @@ from app.service.db.postgres import engine
 from app.utils.file import check_input_stat, clone_bytes, create_tar_from_files
 
 # Get supabase bucket
-# [TODO] check if any other file have load SUPABASE_BUCKET before
-load_dotenv()
 SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET")
 bucket_service = SupabaseBucketService(SUPABASE_BUCKET)  # Your Supabase bucket name
 
@@ -121,8 +119,6 @@ class SimulationWorker(MQBaseWorker):
             Handle run_user message type.
             Start simulation run on the listed users
         """
-        # [TODO Overall] Check all exceptions ??
-        # [TODO Overall] Test each part of the code/logic & make sure the code works
 
         print(f"Running simulation for job ID: {data['job_id']}")
         job_id = data['job_id']
@@ -154,13 +150,11 @@ class SimulationWorker(MQBaseWorker):
 
 
         # Download final submission files from list of users -----------------------------------
-        # [TODO] If file not found stop or cont for other users? (for now the code is set to stop)
         users_file = {} # store users -> tarstream
-        REQUIRED_KEYWORDS = ["SimplePlayer", "on_start", "on_round_start", "get_action", "on_end_round", "on_end_game"]
         try:
             with Session(engine) as session:
                 for username in users_list:
-                    #  Get file path (Assume that there is only one final submission allowed)
+                    #  Get file path
                     python_file_path = session.exec(select(Submission.player_file).
                         where(Submission.username == username, Submission.final == True)).first()
                     packages_file_path = session.exec(select(Submission.package_file).
@@ -170,30 +164,19 @@ class SimulationWorker(MQBaseWorker):
                     if not python_file_path or not packages_file_path:
                         raise Exception(f"Missing file path(s) for user {username}")
                             
-                    # Download from supabase and store it to the map
+                    # Download file bytes from supabase
                     try:
                         python_file_bytes = bucket_service.download_file(python_file_path)
                         packages_file_bytes = bucket_service.download_file(packages_file_path)
                     except Exception as e:
                         raise Exception(f"Download failed for user {username}: {e}") from e
 
+                    # convert bytes into files
                     with open("player.py", "wb") as f:
                         f.write(python_file_bytes)
 
                     with open("requirements.txt", "wb") as f:
                         f.write(packages_file_bytes)
-                    
-                    # Check required keywords in player.py
-                    try:
-                        with open("player.py", "r") as f:
-                            content = f.read()
-
-                        for keyword in REQUIRED_KEYWORDS:
-                            if keyword not in content:
-                                raise Exception(f"Missing required keyword: '{keyword}'")
-                    except Exception as e:
-                        raise Exception(f"Couldn't read python file or missing keywords for user {username}: {e}")
-
                     
                     with open("player.py", "rb") as player_file, open("requirements.txt", "rb") as packages_file:
                         tarstream = create_tar_from_files({
@@ -201,6 +184,7 @@ class SimulationWorker(MQBaseWorker):
                             "requirements.txt": SimpleNamespace(file=packages_file)
                         })
 
+                    # store user -> tarstream in the dict
                     users_file[username] = tarstream 
         except Exception as e:
             logger.error(f"Downloading file failed for user {username}: {e}")
@@ -241,14 +225,16 @@ class SimulationWorker(MQBaseWorker):
             return
         
         containers = []
+        tasks = {} # store user -> task
         # Create container for each user -------------------------------------------------------------
-        for username in users_list:
-            user_bot_container_name = f"client_container_{port}_{username}"
-            logger.info(f"Starting user container: {user_bot_container_name}")
-            # Store the container name
-            containers.append(user_bot_container_name)
+        try:
+            # Setup the container and run the file
+            for username in users_list:
+                user_bot_container_name = f"client_container_{port}_{username}"
+                logger.info(f"Starting user container: {user_bot_container_name}")
+                # Store the container name
+                containers.append(user_bot_container_name)
 
-            try:
                 user_container = self.docker_service.client.containers.run(
                     image=settings.RUNNER_IMAGE,
                     detach=True,
@@ -281,23 +267,31 @@ class SimulationWorker(MQBaseWorker):
                 logger.info(f"Executing user bot: {exec_command}")
                 
                 # Use timeout protection for user bot execution
-                # [TODO] set the timer out from the _safe_exec_run, so don't make it run, 60 s, run, 60 s (make it similar to run the bot)
-                exit_code, output = await self._safe_exec_run(user_container, exec_command, timeout_seconds=60)
-                if exit_code != 0:
-                    logger.error(f"User bot execution failed: {output}")
+                temp_task = asyncio.create_task(self._safe_exec_run(user_container, exec_command, timeout_seconds = 60))
+                tasks[username] = temp_task
+            
+            # Track user bot status
+            for username, task in tasks.items():
+                try:
+                    exit_code, output = await task
+                    if exit_code != 0:
+                        logger.error(f"User bot execution failed for {username}: {output}")
+                    else:
+                        logger.info(f"User bot executed successfully for {username}")
+                except Exception as e:
+                    logger.error(f"Error awaiting user bot execution for {username}: {e}")
 
-            except Exception as e:
-                logger.error(f"User container setup failed: {e}")
-                with Session(engine) as session:
-                    job.status = JobStatus.FAILED
-                    job.error_message = f"User container setup failed: {str(e)}"
-                    session.add(job)
-                    session.commit()
-                    session.refresh(job)
-                return
+        except Exception as e:
+            logger.error(f"User container setup failed: {e}")
+            with Session(engine) as session:
+                job.status = JobStatus.FAILED
+                job.error_message = f"User container setup failed: {str(e)}"
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+            return
 
         # Monitor game progress -------------------------------------------------------------
-        # [TODO] Double check everything (haven't read the code in detail)
         users_result = {} # store user -> score
 
         start_time = datetime.datetime.now()
@@ -601,7 +595,7 @@ class SimulationWorker(MQBaseWorker):
                     with Session(engine) as session:
                         logger.info("Game completed successfully.")
                         job.status = JobStatus.FINISHED
-                        job.result_data = score
+                        job.result_data = json.dumps({username: score})
                         session.add(job)
                         session.commit()
                         session.refresh(job)
