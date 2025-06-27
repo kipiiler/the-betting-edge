@@ -9,11 +9,17 @@ from fastapi import (
     Request,
     status as http_status,
 )
+
+from fastapi.responses import RedirectResponse
 from passlib.hash import bcrypt
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
-from app.middleware.auth import require_admin
+from app.middleware.auth import get_current_user, require_admin
+from app.service.cache.redis import RedisService
+from app.service.mail.mailing import MailService
+from app.config.setting import settings
+
 from app.models.user import (
     User,
     UserLogin,
@@ -24,6 +30,9 @@ from app.models.user import (
 from app.service.db.postgres import engine
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+redis_service = RedisService(host=settings.REDIS_URL)
+mail_service = MailService()
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Pydantic schemas for docs / responses
@@ -74,6 +83,24 @@ def get_token_from_header(request: Request) -> str:
         )
     return auth.split(" ", 1)[1]
 
+def _send_verification_email(user: User):
+    token = str(uuid.uuid4())
+    redis_service.put(f"verification:{token}", user.username, expire=settings.VERIFIED_TOKEN_TTL)
+    verification_link = f"{settings.API_URL}/auth/verify-email/{token}"
+
+    try:
+        mail_service.send_verification_email(
+            to_email=user.email,
+            username=user.username,
+            verification_link=verification_link
+        )
+    except Exception as e:
+        print(f"Failed to send verification email for {user.username}: {e}")
+        raise HTTPException(
+            status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not send verification email. Please try again later."
+        )
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Endpoints
@@ -102,11 +129,18 @@ async def register(creds: UserSignup):
                 detail="Username already exists",
             )
 
+        if db.exec(select(User).where(User.email == creds.email)).first():
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail="Email address already in use.",
+            )
+
         user = User(
             username=creds.username,
             password=bcrypt.hash(creds.password),
             email=creds.email,
             admin=False,
+            is_verified=False,
             name=creds.name,
             github=creds.github,
             discord_username=creds.discord_username,
@@ -114,12 +148,21 @@ async def register(creds: UserSignup):
         )
         db.add(user)
 
-        token = create_access_token(user.username)
-        db.add(token)
-        db.commit()
-
-        return TokenResponse(access_token=token.id)
-
+        try:
+            _send_verification_email(user)
+            token = create_access_token(user.username)
+            db.add(token)
+            db.commit()
+            return TokenResponse(access_token=token.id)
+        except HTTPException as http_exc:
+            db.rollback()
+            raise http_exc
+        except Exception:
+            db.rollback()
+            raise HTTPException(
+                status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="An unexpected error occurred during registration."
+            )
 
 @router.post(
     "/login",
@@ -149,6 +192,49 @@ async def login(creds: UserLogin):
 
         return TokenResponse(access_token=token.id)
 
+
+@router.post("/resend-verification", response_model=MessageResponse)
+async def resend_verification_email(user: User = Depends(get_current_user)):
+    if user.is_verified:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="This account is already verified."
+        )
+    _send_verification_email(user)
+    return MessageResponse(message="A new verification email has been sent.")
+
+@router.get("/verify-email/{verification_token}",
+            summary="Verify user's email address and redirect",
+            status_code=http_status.HTTP_307_TEMPORARY_REDIRECT,
+            responses={400: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    )
+async def verify_email(verification_token: str):
+    username = redis_service.get(f"verification:{verification_token}")
+    success_url = f"{settings.FRONTEND_URL.strip('/')}/verification-success"
+    if not username:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification token."
+        )
+    
+    with Session(engine) as db:
+        user = db.exec(select(User).where(User.username == username)).first()
+        if not user:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND,
+                detail="User associated with this token not found."
+            )
+        
+        if user.is_verified:
+             return RedirectResponse(url=success_url)
+        
+        user.is_verified = True
+        db.add(user)
+        db.commit()
+
+        redis_service.remove(f"verification:{verification_token}")
+
+    return RedirectResponse(url=success_url)
 
 @router.get(
     "/whoami",

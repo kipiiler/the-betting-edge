@@ -18,6 +18,7 @@ class User(SQLModel, table=True):
     username: str = Field(primary_key=True, unique=True, nullable=False)
     password: str = Field(nullable=False)
     email: str = Field(nullable=False)
+    is_verified: bool = Field(default=False, nullable=False)
     admin: bool = Field(default=False)
     access_tokens: List[AccessToken] = Relationship(back_populates="user", sa_relationship_kwargs={"cascade": "all, delete-orphan"})
     name: Optional[str] = Field(default=None, nullable=True)
@@ -25,7 +26,7 @@ class User(SQLModel, table=True):
     discord_username: Optional[str] = Field(default=None, nullable=True)
     about: Optional[str] = Field(default=None, nullable=True)
     jobs: List["Job"] = Relationship(back_populates="user")
-    submissions: List["Submission"] = Relationship(back_populates="user")
+    submissions: List["Submission"] = Relationship(back_populates="user", sa_relationship_kwargs={"cascade": "all, delete-orphan"})
 
     
     leaderboard_entries: List["LeaderBoard"] = Relationship(back_populates="user")
