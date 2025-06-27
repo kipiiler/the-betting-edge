@@ -3,6 +3,7 @@ from sendgrid.helpers.mail import Mail
 from app.config.setting import settings
 import os
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+import logging
 
 template_dir = os.path.join(os.path.dirname(__file__), '..', '..', 'templates')
 jinja_env = Environment(
