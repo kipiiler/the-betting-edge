@@ -85,7 +85,7 @@ def get_token_from_header(request: Request) -> str:
 
 def _send_verification_email(user: User):
     token = str(uuid.uuid4())
-    redis_service.put(f"verification:{token}", user.username, expire=30*60)
+    redis_service.put(f"verification:{token}", user.username, expire=settings.VERIFIED_TOKEN_TTL)
     verification_link = f"{settings.API_URL}/auth/verify-email/{token}"
 
     try:
