@@ -321,25 +321,30 @@ class SharedDockerPoolManager:
                                   f"acquired by worker {worker_id}")
                         return port
                     
-                    # No containers available, try to add one
-                    total_containers = len(self._get_pool_containers()) + len(self._get_active_containers())
-                    max_containers = settings.DOCKER_POOL_SIZE * 2
+                    # No containers available - check if we should create one or wait
+                    pool_containers = self._get_pool_containers()
+                    active_containers = self._get_active_containers()
+                    total_containers = len(pool_containers) + len(active_containers)
                     
-                    if total_containers < max_containers:
-                        logger.info(f"Pool empty, creating new container. Total: {total_containers}, max: {max_containers}")
+                    # Only create new containers if we have fewer than the target pool size
+                    # This prevents creating containers when all are just temporarily busy
+                    if total_containers < settings.DOCKER_POOL_SIZE:
+                        logger.info(f"Pool has {total_containers} containers, target is {settings.DOCKER_POOL_SIZE}, creating new container")
                         if self._add_container_to_pool():
                             continue
+                        else:
+                            logger.error("Failed to create new container")
                     else:
-                        logger.warning(f"Reached max container limit ({max_containers})")
+                        logger.info(f"All {total_containers} containers are busy, waiting for one to be released...")
                 
             except Exception as e:
                 logger.error(f"Error acquiring container: {e}")
             
-            # Wait before retrying
-            time.sleep(1)
+            # Wait before retrying - containers should be released soon
+            time.sleep(2)  # Increased wait time to reduce spinning
             retries += 1
         
-        logger.warning(f"Worker {worker_id} failed to acquire container after {retries} retries")
+        logger.warning(f"Worker {worker_id} failed to acquire container after {retries} retries and {timeout}s timeout")
         return None
 
     def release_container(self, port: int, worker_id: str, cleanup: bool = True) -> bool:
@@ -440,7 +445,7 @@ class SharedDockerPoolManager:
                     active_containers = self._get_active_containers()
                     
                     # Ensure minimum pool size
-                    total_needed = settings.DOCKER_POOL_SIZE - len(pool_containers)
+                    total_needed = settings.DOCKER_POOL_SIZE - len(pool_containers) - len(active_containers)
                     if total_needed > 0:
                         logger.info(f"Pool below target size, adding {total_needed} containers")
                         for _ in range(total_needed):
