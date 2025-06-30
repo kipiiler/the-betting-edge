@@ -80,40 +80,6 @@ services:
     networks:
       - backend
 
-  # New Docker Manager-based workers
-  worker_v2_1:
-    build: .
-    container_name: sim-worker-v2-1
-    command: ["python", "-m", "app.service.rabbitmq.start_simulation_worker_v2", "0"]
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock  
-    depends_on:
-      - rabbit-mq
-    networks:
-      - backend
-
-  worker_v2_2:
-    build: .
-    container_name: sim-worker-v2-2
-    command: ["python", "-m", "app.service.rabbitmq.start_simulation_worker_v2", "1"]
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock  
-    depends_on:
-      - rabbit-mq
-    networks:
-      - backend
-
-  worker_v2_3:
-    build: .
-    container_name: sim-worker-v2-3
-    command: ["python", "-m", "app.service.rabbitmq.start_simulation_worker_v2", "2"]
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock  
-    depends_on:
-      - rabbit-mq
-    networks:
-      - backend
-
 volumes:
   postgres_data:
 

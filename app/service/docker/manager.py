@@ -1,39 +1,37 @@
-import asyncio
-import logging
-import threading
 import time
-from typing import Optional, Dict, List
+import threading
+import logging
+from collections import deque
+from typing import Optional, Dict, Tuple
 from dataclasses import dataclass
 from enum import Enum
 
+from app.models.game import GameStatus
 from app.service.docker.main import DockerService
 from app.config.setting import settings
 
 logger = logging.getLogger(__name__)
 
 
-class ContainerStatus(Enum):
-    """Status of a container in the pool."""
+class ContainerState(Enum):
     IDLE = "idle"
-    BUSY = "busy"
-    STARTING = "starting"
-    ERROR = "error"
+    ACQUIRED = "acquired"
+    RUNNING = "running"
+    CLEANING = "cleaning"
 
 
 @dataclass
 class PooledContainer:
-    """Represents a container in the pool."""
-    container_name: str
     port: int
-    status: ContainerStatus
+    container_name: str
+    state: ContainerState
     acquired_at: Optional[float] = None
     acquired_by: Optional[str] = None
 
 
-class DockerManagerService:
+class DockerPoolManager:
     """
-    Manages a pool of pre-spawned Docker containers for game simulations.
-    Provides container acquisition and release functionality.
+    Manages a pool of idle game server containers for efficient resource utilization.
     """
     _instance = None
     _lock = threading.Lock()
@@ -42,7 +40,7 @@ class DockerManagerService:
         if cls._instance is None:
             with cls._lock:
                 if cls._instance is None:
-                    cls._instance = super(DockerManagerService, cls).__new__(cls)
+                    cls._instance = super(DockerPoolManager, cls).__new__(cls)
         return cls._instance
 
     def __init__(self):
@@ -50,289 +48,244 @@ class DockerManagerService:
             return
         
         self.docker_service = DockerService()
-        self._initialized = True
-        
-        # Container pool management
-        self.container_pool: Dict[str, PooledContainer] = {}
+        self.pool: deque[PooledContainer] = deque()
+        self.active_containers: Dict[int, PooledContainer] = {}
         self.pool_lock = threading.Lock()
-        
-        # Configuration
-        self.pool_size = getattr(settings, 'CONTAINER_POOL_SIZE', 10)
-        self.container_timeout = getattr(settings, 'CONTAINER_TIMEOUT', 300)  # 5 minutes
-        
-        # Health check thread
-        self.health_check_thread = None
-        self.shutdown_event = threading.Event()
+        self.running = True
+        self.sim_mode = True  # Default to simulation mode
         
         # Initialize the pool
-        self._initialize_pool()
+        self._init_pool()
         
-        # Start health check thread
-        self._start_health_check()
-
-    def _initialize_pool(self) -> None:
-        """Initialize the container pool with pre-spawned containers."""
-        logger.info(f"Initializing container pool with {self.pool_size} containers...")
+        # Start monitoring thread
+        self.monitor_thread = threading.Thread(target=self._monitor_pool, daemon=True)
+        self.monitor_thread.start()
         
-        for i in range(self.pool_size):
-            try:
-                port = self.docker_service.generate_random_port()
-                container_name = f"pool_game_server_{port}"
-                
-                # Create idle container
-                container = self.docker_service.client.containers.run(
-                    settings.GAME_ENGINE_IMAGE,
-                    detach=True,
-                    ports={f"{port}/tcp": port},
-                    name=container_name,
-                    environment={
-                        "PORT": str(port),
-                        "DOCKER_HOST": settings.DOCKER_SOCKET,
-                    },
-                )
-                
-                # Connect to network
-                self.docker_service.connect_container_to_network(
-                    settings.GAME_NETWORK_NAME, container_name
-                )
-                
-                # Add to pool
-                with self.pool_lock:
-                    self.container_pool[container_name] = PooledContainer(
-                        container_name=container_name,
-                        port=port,
-                        status=ContainerStatus.IDLE
-                    )
-                
-                logger.info(f"Added container {container_name} to pool")
-                
-            except Exception as e:
-                logger.error(f"Failed to initialize container {i}: {str(e)}")
-                # Release port if container creation failed
-                if 'port' in locals():
-                    self.docker_service.release_port(port)
+        self._initialized = True
+        logger.info(f"DockerPoolManager initialized with pool size {settings.DOCKER_POOL_SIZE}")
 
-    def _start_health_check(self) -> None:
-        """Start the health check thread for monitoring container status."""
-        def health_check_loop():
-            while not self.shutdown_event.is_set():
-                try:
-                    self._check_pool_health()
-                    time.sleep(30)  # Check every 30 seconds
-                except Exception as e:
-                    logger.error(f"Health check error: {str(e)}")
-                    time.sleep(60)  # Wait longer on error
-        
-        self.health_check_thread = threading.Thread(target=health_check_loop, daemon=True)
-        self.health_check_thread.start()
-        logger.info("Health check thread started")
+    def _init_pool(self):
+        """Initialize the container pool with idle game servers."""
+        logger.info(f"Initializing container pool with {settings.DOCKER_POOL_SIZE} containers")
+        for _ in range(settings.DOCKER_POOL_SIZE):
+            self._add_container_to_pool()
 
-    def _check_pool_health(self) -> None:
-        """Check the health of containers in the pool and replace failed ones."""
-        with self.pool_lock:
-            containers_to_remove = []
+    def _add_container_to_pool(self) -> bool:
+        """Add a new container to the pool."""
+        try:
+            port = self.docker_service.generate_random_port()
+            container_name = self.docker_service.get_game_server_container_name(port)
             
-            for container_name, pooled_container in self.container_pool.items():
-                try:
-                    container = self.docker_service._get_container(container_name)
-                    
-                    if not container:
-                        logger.warning(f"Container {container_name} not found, marking for removal")
-                        containers_to_remove.append(container_name)
-                        continue
-                    
-                    # Check if container is still running
-                    container.reload()
-                    if container.status != "running":
-                        logger.warning(f"Container {container_name} is not running (status: {container.status})")
-                        containers_to_remove.append(container_name)
-                        continue
-                    
-                    # Check for timeout on busy containers
-                    if (pooled_container.status == ContainerStatus.BUSY and 
-                        pooled_container.acquired_at and 
-                        time.time() - pooled_container.acquired_at > self.container_timeout):
-                        logger.warning(f"Container {container_name} timed out, releasing")
-                        self._release_container_internal(container_name)
-                        
-                except Exception as e:
-                    logger.error(f"Error checking container {container_name}: {str(e)}")
-                    containers_to_remove.append(container_name)
+            # Start the container but don't run the game yet
+            success = self.docker_service.start_game_server(port, sim=self.sim_mode)
+            if not success:
+                logger.error(f"Failed to start game server on port {port}")
+                self.docker_service.release_port(port)
+                return False
             
-            # Remove failed containers
-            for container_name in containers_to_remove:
-                self._remove_container_from_pool(container_name)
+            # Create pooled container object
+            pooled_container = PooledContainer(
+                port=port,
+                container_name=container_name,
+                state=ContainerState.IDLE
+            )
             
-            # Replenish pool if needed
-            idle_count = sum(1 for c in self.container_pool.values() if c.status == ContainerStatus.IDLE)
-            if idle_count < self.pool_size // 2:  # Replenish if less than half are idle
-                self._replenish_pool()
+            with self.pool_lock:
+                self.pool.append(pooled_container)
+            
+            logger.info(f"Added container {container_name} (port {port}) to pool")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Error adding container to pool: {e}")
+            return False
 
-    def _remove_container_from_pool(self, container_name: str) -> None:
-        """Remove a container from the pool and clean it up."""
-        pooled_container = self.container_pool.get(container_name)
-        if pooled_container:
-            # Release port
-            self.docker_service.release_port(pooled_container.port)
-            
-            # Remove container
-            self.docker_service.stop_and_remove_container(container_name)
-            
-            # Remove from pool
-            del self.container_pool[container_name]
-            logger.info(f"Removed container {container_name} from pool")
-
-    def _replenish_pool(self) -> None:
-        """Add new containers to replenish the pool."""
-        current_size = len(self.container_pool)
-        needed = self.pool_size - current_size
-        
-        logger.info(f"Replenishing pool: adding {needed} containers")
-        
-        for i in range(needed):
-            try:
-                port = self.docker_service.generate_random_port()
-                container_name = f"pool_game_server_{port}"
-                
-                # Create new container
-                container = self.docker_service.client.containers.run(
-                    settings.GAME_ENGINE_IMAGE,
-                    detach=True,
-                    ports={f"{port}/tcp": port},
-                    name=container_name,
-                    environment={
-                        "PORT": str(port),
-                        "DOCKER_HOST": settings.DOCKER_SOCKET,
-                    },
-                )
-                
-                # Connect to network
-                self.docker_service.connect_container_to_network(
-                    settings.GAME_NETWORK_NAME, container_name
-                )
-                
-                # Add to pool
-                self.container_pool[container_name] = PooledContainer(
-                    container_name=container_name,
-                    port=port,
-                    status=ContainerStatus.IDLE
-                )
-                
-                logger.info(f"Added replacement container {container_name} to pool")
-                
-            except Exception as e:
-                logger.error(f"Failed to replenish container {i}: {str(e)}")
-                if 'port' in locals():
-                    self.docker_service.release_port(port)
-
-    def acquire_container(self, worker_id: str) -> Optional[PooledContainer]:
+    def acquire_container(self, worker_id: str, timeout: Optional[int] = None) -> Optional[int]:
         """
-        Acquire an idle container from the pool.
+        Acquire a container from the pool.
         
         Args:
-            worker_id: Identifier of the worker requesting the container
+            worker_id: Identifier for the worker requesting the container
+            timeout: Timeout in seconds to wait for available container
             
         Returns:
-            PooledContainer if available, None otherwise
+            Port number of the acquired container, or None if no container available
         """
-        with self.pool_lock:
-            # Find an idle container
-            for container_name, pooled_container in self.container_pool.items():
-                if pooled_container.status == ContainerStatus.IDLE:
-                    # Mark as busy
-                    pooled_container.status = ContainerStatus.BUSY
+        if timeout is None:
+            timeout = settings.DOCKER_CONTAINER_ACQUISITION_TIMEOUT
+        
+        start_time = time.time()
+        retries = 0
+        
+        while time.time() - start_time < timeout and retries < settings.DOCKER_POOL_MAX_RETRIES:
+            with self.pool_lock:
+                if self.pool:
+                    # Get container from pool
+                    pooled_container = self.pool.popleft()
+                    pooled_container.state = ContainerState.ACQUIRED
                     pooled_container.acquired_at = time.time()
                     pooled_container.acquired_by = worker_id
                     
-                    logger.info(f"Container {container_name} acquired by worker {worker_id}")
-                    return pooled_container
+                    # Add to active containers
+                    self.active_containers[pooled_container.port] = pooled_container
+                    
+                    logger.info(f"Container {pooled_container.container_name} (port {pooled_container.port}) "
+                              f"acquired by worker {worker_id}")
+                    return pooled_container.port
+                
+                # No containers available, try to add one
+                if self._add_container_to_pool():
+                    continue
             
-            logger.warning(f"No idle containers available for worker {worker_id}")
-            return None
+            # Wait a bit before retrying
+            time.sleep(1)
+            retries += 1
+        
+        logger.warning(f"Worker {worker_id} failed to acquire container after {retries} retries")
+        return None
 
-    def release_container(self, container_name: str, worker_id: str) -> bool:
+    def release_container(self, port: int, worker_id: str, cleanup: bool = True) -> bool:
         """
-        Release a container back to the pool.
+        Release a container back to the pool or clean it up.
         
         Args:
-            container_name: Name of the container to release
+            port: Port number of the container to release
             worker_id: ID of the worker releasing the container
+            cleanup: Whether to clean the container before returning to pool
             
         Returns:
-            True if successfully released, False otherwise
+            True if successful, False otherwise
         """
-        return self._release_container_internal(container_name, worker_id)
-
-    def _release_container_internal(self, container_name: str, worker_id: Optional[str] = None) -> bool:
-        """Internal method to release a container."""
         with self.pool_lock:
-            pooled_container = self.container_pool.get(container_name)
-            if not pooled_container:
-                logger.warning(f"Container {container_name} not found in pool")
+            if port not in self.active_containers:
+                logger.warning(f"Container on port {port} not found in active containers")
                 return False
             
-            # Verify ownership if worker_id provided
-            if worker_id and pooled_container.acquired_by != worker_id:
-                logger.warning(f"Worker {worker_id} cannot release container {container_name} (owned by {pooled_container.acquired_by})")
+            pooled_container = self.active_containers[port]
+            
+            # Verify ownership
+            if pooled_container.acquired_by != worker_id:
+                logger.warning(f"Worker {worker_id} trying to release container owned by {pooled_container.acquired_by}")
                 return False
             
-            # Reset container state
-            pooled_container.status = ContainerStatus.IDLE
-            pooled_container.acquired_at = None
-            pooled_container.acquired_by = None
+            # Remove from active containers
+            del self.active_containers[port]
             
-            # Clean up the container
             try:
-                container = self.docker_service._get_container(container_name)
-                if container:
-                    # Stop any running processes and clean up
-                    container.exec_run("pkill -f 'python main.py'", detach=True)
-                    time.sleep(1)  # Give time for processes to stop
-                    
-                    # Run cleanup if available
-                    self.docker_service.clean_container_internal(container_name)
-                    
+                if cleanup:
+                    # Clean the container
+                    pooled_container.state = ContainerState.CLEANING
+                    self.docker_service.clean_container_internal(pooled_container.container_name)
+                
+                # Reset container state
+                pooled_container.state = ContainerState.IDLE
+                pooled_container.acquired_at = None
+                pooled_container.acquired_by = None
+                
+                # Return to pool
+                self.pool.append(pooled_container)
+                
+                logger.info(f"Container {pooled_container.container_name} (port {port}) "
+                          f"released by worker {worker_id} and returned to pool")
+                return True
+                
             except Exception as e:
-                logger.error(f"Error cleaning up container {container_name}: {str(e)}")
-            
-            logger.info(f"Container {container_name} released back to pool")
-            return True
+                logger.error(f"Error releasing container on port {port}: {e}")
+                # If cleanup failed, remove the container entirely
+                self._remove_container_from_pool(pooled_container)
+                return False
+
+    def _remove_container_from_pool(self, pooled_container: PooledContainer):
+        """Remove a container from the pool and clean up resources."""
+        try:
+            self.docker_service.stop_and_remove_container(pooled_container.container_name)
+            self.docker_service.release_port(pooled_container.port)
+            logger.info(f"Removed container {pooled_container.container_name} from pool")
+        except Exception as e:
+            logger.error(f"Error removing container {pooled_container.container_name}: {e}")
 
     def get_pool_status(self) -> Dict:
-        """Get the current status of the container pool."""
+        """Get current status of the container pool."""
         with self.pool_lock:
-            status = {
-                "total_containers": len(self.container_pool),
-                "idle_containers": sum(1 for c in self.container_pool.values() if c.status == ContainerStatus.IDLE),
-                "busy_containers": sum(1 for c in self.container_pool.values() if c.status == ContainerStatus.BUSY),
-                "starting_containers": sum(1 for c in self.container_pool.values() if c.status == ContainerStatus.STARTING),
-                "error_containers": sum(1 for c in self.container_pool.values() if c.status == ContainerStatus.ERROR),
-                "pool_size": self.pool_size,
-                "containers": [
-                    {
-                        "name": c.container_name,
-                        "port": c.port,
-                        "status": c.status.value,
-                        "acquired_by": c.acquired_by,
-                        "acquired_at": c.acquired_at
-                    }
-                    for c in self.container_pool.values()
-                ]
+            return {
+                "pool_size": len(self.pool),
+                "active_containers": len(self.active_containers),
+                "total_containers": len(self.pool) + len(self.active_containers),
+                "target_pool_size": settings.DOCKER_POOL_SIZE,
+                "idle_containers": len([c for c in self.pool if c.state == ContainerState.IDLE]),
+                "acquired_containers": len([c for c in self.active_containers.values() if c.state == ContainerState.ACQUIRED]),
+                "running_containers": len([c for c in self.active_containers.values() if c.state == ContainerState.RUNNING])
             }
-            return status
 
-    def shutdown(self) -> None:
-        """Shutdown the manager and clean up all containers."""
-        logger.info("Shutting down Docker manager...")
+    def _monitor_pool(self):
+        """Monitor and maintain the container pool."""
+        while self.running:
+            try:
+                with self.pool_lock:
+                    # Ensure minimum pool size
+                    while len(self.pool) < settings.DOCKER_POOL_SIZE:
+                        if not self._add_container_to_pool():
+                            logger.error("Failed to add container to pool during monitoring")
+                            break
+                    
+                    # Prune excess containers
+                    while len(self.pool) > settings.DOCKER_POOL_SIZE + 2:
+                        pooled_container = self.pool.pop()
+                        self._remove_container_from_pool(pooled_container)
+                    
+                    # Check for stale acquired containers
+                    current_time = time.time()
+                    stale_containers = []
+                    for port, container in self.active_containers.items():
+                        if (container.acquired_at and 
+                            current_time - container.acquired_at > settings.GAME_RUN_TIMEOUT + 60):
+                            logger.warning(f"Container on port {port} appears to be stale, removing")
+                            stale_containers.append(port)
+                    
+                    for port in stale_containers:
+                        container = self.active_containers.pop(port)
+                        self._remove_container_from_pool(container)
+                
+                time.sleep(settings.DOCKER_POOL_MONITOR_INTERVAL)
+                
+            except Exception as e:
+                logger.error(f"Error in pool monitoring: {e}")
+                time.sleep(10)
+
+    def shutdown(self):
+        """Shutdown the pool manager and clean up all containers."""
+        logger.info("Shutting down DockerPoolManager")
+        self.running = False
         
-        # Stop health check thread
-        self.shutdown_event.set()
-        if self.health_check_thread:
-            self.health_check_thread.join(timeout=5)
+        if hasattr(self, 'monitor_thread') and self.monitor_thread.is_alive():
+            self.monitor_thread.join(timeout=10)
         
         # Clean up all containers
         with self.pool_lock:
-            for container_name in list(self.container_pool.keys()):
-                self._remove_container_from_pool(container_name)
+            # Clean up pool containers
+            while self.pool:
+                pooled_container = self.pool.popleft()
+                self._remove_container_from_pool(pooled_container)
+            
+            # Clean up active containers
+            for port, pooled_container in list(self.active_containers.items()):
+                self._remove_container_from_pool(pooled_container)
         
-        logger.info("Docker manager shutdown complete")
+        logger.info("DockerPoolManager shutdown complete")
+
+
+# Legacy GameServerManager for backward compatibility
+class GameServerManager:
+    def __init__(self, pool_size: int = 3, sim: bool = True):
+        self.pool_manager = DockerPoolManager()
+        self.pool_size = pool_size
+        self.sim = sim
+
+    def allocate_server(self) -> Optional[int]:
+        return self.pool_manager.acquire_container("legacy_manager")
+
+    def release_server(self, port: int):
+        self.pool_manager.release_container(port, "legacy_manager")
+
+    def shutdown(self):
+        self.pool_manager.shutdown()

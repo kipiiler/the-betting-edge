@@ -24,8 +24,10 @@ class Settings(BaseSettings):
 
     MAX_JOB_RUNNING_PER_USER: int = 2
 
-    # Docker Manager Service Configuration
-    CONTAINER_POOL_SIZE: int = 5
-    CONTAINER_TIMEOUT: int = 300  # 5 minutes
+    # Docker Pool Management Settings
+    DOCKER_POOL_SIZE: int = 5  # Number of idle game server containers to maintain
+    DOCKER_POOL_MONITOR_INTERVAL: int = 30  # Seconds between pool health checks
+    DOCKER_CONTAINER_ACQUISITION_TIMEOUT: int = 30  # Seconds to wait for available container
+    DOCKER_POOL_MAX_RETRIES: int = 3  # Max retries when no containers available
 
 settings = Settings()
