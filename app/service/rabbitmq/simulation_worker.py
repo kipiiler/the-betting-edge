@@ -224,6 +224,7 @@ class SimulationWorker(MQBaseWorker):
             
             # Get the default exchange and publish message back to the queue
             message_body = json.dumps(data)
+            assert self.channel is not None  # Type assertion for linter
             exchange = await self.channel.get_exchange("")
             await exchange.publish(
                 aio_pika.Message(
