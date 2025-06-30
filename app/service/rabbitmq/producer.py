@@ -28,6 +28,7 @@ class MQProducer:
         await self.connect()
         
         # Ensure the queue exists
+        assert self.channel is not None  # Type assertion for linter
         await self.channel.declare_queue(queue_name, durable=True)
         
         # Create message

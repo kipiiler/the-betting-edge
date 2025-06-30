@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.endpoints import api_router
 from app.config.setting import settings
 from app.service.db.postgres import create_db_and_tables
+from app.service.docker.startup import initialize_docker_pool, shutdown_docker_pool
 
 from dotenv import load_dotenv
 
@@ -23,7 +24,23 @@ async def lifespan(app: FastAPI):
     print("Supabase bucket: ", SUPABASE_BUCKET)
     print("Supabase url: ", SUPABASE_URL)
     print("Supabase key: ", SUPABASE_KEY)
+    
+    # Initialize Docker pool
+    try:
+        docker_pool = initialize_docker_pool()
+        print("Docker pool initialized")
+    except Exception as e:
+        print(f"Failed to initialize Docker pool: {e}")
+        # Continue startup even if Docker pool fails
+    
     yield
+    
+    # Shutdown Docker pool
+    try:
+        shutdown_docker_pool()
+        print("Docker pool shutdown complete")
+    except Exception as e:
+        print(f"Error during Docker pool shutdown: {e}")
 
 def get_application() -> FastAPI:
     app = FastAPI(
