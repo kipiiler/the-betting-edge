@@ -631,7 +631,7 @@ class SimulationWorker(MQBaseWorker):
         containers.append(game_server_name)
         
         logger.info("Cleaning up containers...")
-        with ThreadPoolExecutor(max_workers=5) as executor:
+        with ThreadPoolExecutor(max_workers=7) as executor:
             futures = [executor.submit(self.docker_service.stop_and_remove_container, name) for name in containers]
             for future in futures:
                 try:
