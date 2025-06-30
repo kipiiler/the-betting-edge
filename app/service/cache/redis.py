@@ -1,10 +1,15 @@
 import redis
 import json
 from redis.exceptions import RedisError
+from app.config.setting import settings
 
 
 class RedisService:
-    def __init__(self, host='localhost', port=6379, db=0):
+    def __init__(self, host=None, port=6379, db=0):
+        # Use settings if no host specified
+        if host is None:
+            host = settings.REDIS_URL
+            
         try:
             self.client = redis.Redis(host=host, port=port, db=db, decode_responses=True)
             # Test connection

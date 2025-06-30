@@ -110,9 +110,9 @@ class DockerService:
             container = self.client.containers.run(
                 image,
                 detach=True,
-                ports=ports,
                 name=name,
                 environment=environment,
+                ports=ports  # type: ignore
             )
             logger.info(f"Container '{name}' started successfully.")
             return container

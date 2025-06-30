@@ -8,6 +8,7 @@ import uuid
 import logging
 import traceback
 import os
+import aio_pika
 
 from sqlmodel import Session
 from app.config.setting import settings
@@ -16,15 +17,15 @@ from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
 from app.models.submission import Submission
 from app.service.docker.main import DockerService
+from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.base_worker import MQBaseWorker
 from app.service.db.supabase import SupabaseBucketService
 from sqlmodel import select
-from dotenv import load_dotenv
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
 from app.service.db.postgres import engine
-from app.utils.file import check_input_stat, clone_bytes, create_tar_from_files
+from app.utils.file import clone_bytes, create_tar_from_files
 
 # Get supabase bucket
 SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET")
@@ -36,12 +37,13 @@ logger = logging.getLogger(__name__)
 
 class SimulationWorker(MQBaseWorker):
     """
-    Simulation worker for handling simulation tasks.
+    Simulation worker for handling simulation tasks with Docker container pooling.
     """
 
     def __init__(self, name):
         super().__init__("simulation_queue", name)
-        self.docker_service = DockerService()
+        self.docker_pool_manager = SharedDockerPoolManager()
+        self.worker_id = f"sim_worker_{name}"
 
     async def process_message(self, data: dict):
         """
@@ -91,7 +93,7 @@ class SimulationWorker(MQBaseWorker):
     def _check_container_health(self, container_name: str) -> bool:
         """Check if container is running and healthy."""
         try:
-            container = self.docker_service._get_container(container_name)
+            container = self.docker_pool_manager.docker_service._get_container(container_name)
             if not container:
                 logger.error(f"Container {container_name} not found")
                 return False
@@ -199,31 +201,34 @@ class SimulationWorker(MQBaseWorker):
         
         # Start game server ------------------------------------------------------------
         logger.info("Starting game server...")
-        port = self.docker_service.generate_random_port()
-        logger.info(f"Using port: {port}")
-
-        try:
-            success = self.docker_service.start_game_server(port, sim=True)
-            if not success:
-                raise Exception("Failed to start game server")
-            
-            # Wait for game server to start
-            await asyncio.sleep(5)
-            
-            game_server_name = self.docker_service.get_game_server_container_name(port)
-            if not self._check_container_health(game_server_name):
-                raise Exception("Game server container is not healthy")
-                
-        except Exception as e:
-            logger.error(f"Game server setup failed: {e}")
-            with Session(engine) as session:
-                job.status = JobStatus.FAILED
-                job.error_message = f"Game server setup failed: {str(e)}"
-                session.add(job)
-                session.commit()
-                session.refresh(job)
-            return
+        port = self.docker_pool_manager.acquire_container(self.worker_id)
         
+        if port is None:
+            logger.error("No containers available in pool, requeuing message...")
+            await self._requeue_message(data)
+            return
+
+        logger.info(f"Successfully acquired container on port {port}")
+
+        # Get container name
+        game_server_name = self.docker_pool_manager.docker_service.get_game_server_container_name(port)
+
+        # Start the game on the acquired container
+        logger.info("Starting game on acquired container...")
+        try:
+            exec_command = f"python main.py --port={port} --sim --players={len(users_list) + 1}"
+            container = self.docker_pool_manager.docker_service._get_container(game_server_name)
+            if container:
+                container.exec_run(exec_command, detach=True)
+                logger.info(f"Game started on container {game_server_name}")
+            else:
+                raise Exception("Container not found after acquisition")
+        except Exception as e:
+            logger.error(f"Failed to start game on container: {e}")
+            self.docker_pool_manager.release_container(port, self.worker_id)
+            await self._update_job_failed(job_id, str(e))
+            return
+
         containers = []
         tasks = {} # store user -> task
         # Create container for each user -------------------------------------------------------------
@@ -235,7 +240,7 @@ class SimulationWorker(MQBaseWorker):
                 # Store the container name
                 containers.append(user_bot_container_name)
 
-                user_container = self.docker_service.client.containers.run(
+                user_container = self.docker_pool_manager.docker_service.client.containers.run(
                     image=settings.RUNNER_IMAGE,
                     detach=True,
                     name=user_bot_container_name,
@@ -250,13 +255,13 @@ class SimulationWorker(MQBaseWorker):
                 tarstream_clone = clone_bytes(users_file[username])
                 user_container.put_archive("/app", tarstream_clone)
 
-                self.docker_service.connect_container_to_network(
+                self.docker_pool_manager.docker_service.connect_container_to_network(
                     settings.GAME_NETWORK_NAME, user_bot_container_name
                 )
 
                 # Install packages with timeout protection
                 logger.info("Installing Python packages...")
-                out = self.docker_service.install_python_package(user_bot_container_name)
+                out = self.docker_pool_manager.docker_service.install_python_package(user_bot_container_name)
                 if "error" in out.lower():
                     raise Exception(f"Package installation failed: {out}")
                     
@@ -311,13 +316,13 @@ class SimulationWorker(MQBaseWorker):
                 if not self._check_container_health(game_server_name):
                     raise Exception("Game server container died")
                     
-                stat = self.docker_service.check_game_container_status(port, sim=True)
+                stat = self.docker_pool_manager.docker_service.check_game_container_status(port, sim=True)
                 logger.info(f"Game status: {stat}")
                 
                 if stat == GameStatus.COMPLETED:
                     # Get result of all the users
                     for user_bot_container_name in containers:
-                        score = self.docker_service.get_client_score(user_bot_container_name)
+                        score = self.docker_pool_manager.docker_service.get_client_score(user_bot_container_name)
                         
                         # get the username
                         parts = user_bot_container_name.split('_')
@@ -343,49 +348,27 @@ class SimulationWorker(MQBaseWorker):
                 
             except Exception as e:
                 logger.error(f"Error during game execution: {e}")
-                with Session(engine) as session:
-                    job.status = JobStatus.FAILED
-                    job.error_message = str(e)
-                    session.add(job)
-                    session.commit()
-                    session.refresh(job)
+                await self._update_job_failed(job_id, str(e))
                 error = True
                 break
 
         if not game_completed and not error:
             logger.error("Game run timed out.")
-            with Session(engine) as session:
-                job.status = JobStatus.FAILED
-                job.error_message = "Game run timed out."
-                session.add(job)
-                session.commit()
-                session.refresh(job)
+            await self._update_job_failed(job_id, "Game run timed out.")
         
-        # Teardown -----------------------------------------------------
-        containers.append(game_server_name)
-        
+        # Teardown -----------------------------------------------------        
         logger.info("Cleaning up containers...")
-        with ThreadPoolExecutor(max_workers=7) as executor:
-            futures = [executor.submit(self.docker_service.stop_and_remove_container, name) for name in containers]
-            for future in futures:
-                try:
-                    future.result(timeout=30)  # 30 second timeout for cleanup
-                except FutureTimeoutError:
-                    logger.error("Container cleanup timed out")
-                except Exception as e:
-                    logger.error(f"Error tearing down: {e}")
+        self._cleanup_containers(containers)
 
-        self.docker_service.release_port(port) 
-        logger.info(f"Released port {port}")
-        logger.info(f"Simulation task {data['job_id']} completed.")
-
+        # Release container back to pool
+        self.docker_pool_manager.release_container(port, self.worker_id)
+        logger.info(f"Released container on port {port} back to pool")
         
-
-
+        logger.info(f"Simulation task {data['job_id']} completed.")
 
     async def _handle_run(self, data: dict):
         """
-        Handle the run message type.
+        Handle the run message type with Docker container pooling.
         """
         logger.info(f"Running simulation for job ID: {data['job_id']}")
 
@@ -398,7 +381,9 @@ class SimulationWorker(MQBaseWorker):
         logger.info("Decoded tarstream successfully.")
 
         job_id = data["job_id"]
+        username = data["username"]
 
+        # Update job status to running
         try:
             with Session(engine) as session:
                 job = session.exec(select(Job).where(Job.id == job_id)).first()
@@ -422,228 +407,191 @@ class SimulationWorker(MQBaseWorker):
             logger.error(f"❌ Outer DB error: {e}")
             traceback.print_exc()
 
-        # Test container setup with timeout protection
-        current_time = datetime.datetime.now()
-        random_number = uuid.uuid4()
-        client_test_container_name = f"client_test_{random_number}_{current_time.strftime('%Y%m%d%H%M%S')}"
-
-        logger.info(f"Creating test container: {client_test_container_name}")
+        # Try to acquire a container from the pool
+        logger.info("Attempting to acquire container from pool...")
+        port = self.docker_pool_manager.acquire_container(self.worker_id)
         
-        try:
-            container = self.docker_service.client.containers.run(
-                image=settings.RUNNER_IMAGE,
-                name=client_test_container_name,
-                detach=True,
-            )
-            
-            # Wait a moment for container to start
-            await asyncio.sleep(3)
-            
-            if not self._check_container_health(client_test_container_name):
-                raise Exception("Test container failed to start properly")
-
-            container.put_archive("/app", tarstream)
-
-            # Use timeout protection for check_input_stat
-            logger.info("Running input validation checks...")
-            
-            # Check package installation with timeout
-            out = self.docker_service.install_python_package(client_test_container_name)
-            if "error" in out.lower():
-                raise Exception(f"Package installation failed: {out}")
-            
-            logger.info("Package installation successful")
-            
-            # Check malform file with timeout
-            out = self.docker_service.malform_file_client_check(client_test_container_name)
-            if "error" in out.lower():
-                raise Exception(f"File validation failed: {out}")
-                
-            logger.info("File validation successful")
-
-        except Exception as e:
-            logger.error(f"Test container setup failed: {e}")
-            with Session(engine) as session:
-                job.status = JobStatus.FAILED
-                job.error_message = f"Test container setup failed: {str(e)}"
-                session.add(job)
-                session.commit()
-                session.refresh(job)
-            return
-        finally:
-            self.docker_service.stop_and_remove_container(client_test_container_name)
-
-        # Start game server
-        logger.info("Starting game server...")
-        port = self.docker_service.generate_random_port()
-        logger.info(f"Using port: {port}")
-
-        try:
-            success = self.docker_service.start_game_server(port, sim=True)
-            if not success:
-                raise Exception("Failed to start game server")
-            
-            # Wait for game server to start
-            await asyncio.sleep(5)
-            
-            game_server_name = self.docker_service.get_game_server_container_name(port)
-            if not self._check_container_health(game_server_name):
-                raise Exception("Game server container is not healthy")
-                
-        except Exception as e:
-            logger.error(f"Game server setup failed: {e}")
-            with Session(engine) as session:
-                job.status = JobStatus.FAILED
-                job.error_message = f"Game server setup failed: {str(e)}"
-                session.add(job)
-                session.commit()
-                session.refresh(job)
+        if port is None:
+            logger.error("No containers available in pool, requeuing message...")
+            await self._requeue_message(data)
             return
 
-        username = data["username"]
-        containers = []
+        logger.info(f"Successfully acquired container on port {port}")
+
+        # Get container name
+        game_server_name = self.docker_pool_manager.docker_service.get_game_server_container_name(port)
+
+        # Start the game on the acquired container
+        logger.info("Starting game on acquired container...")
+        try:
+            exec_command = f"python main.py --port={port} --sim --players={settings.BOT_NUMBER_PER_GAME_SIMULATION + 1}"
+            container = self.docker_pool_manager.docker_service._get_container(game_server_name)
+            if container:
+                container.exec_run(exec_command, detach=True)
+                logger.info(f"Game started on container {game_server_name}")
+            else:
+                raise Exception("Container not found after acquisition")
+        except Exception as e:
+            logger.error(f"Failed to start game on container: {e}")
+            self.docker_pool_manager.release_container(port, self.worker_id)
+            await self._update_job_failed(job_id, str(e))
+            return
 
         # Start bot containers
-        logger.info("Starting bot containers...")
-        for i in range(settings.BOT_NUMBER_PER_GAME_SIMULATION):
-            bot_container_name = f"client_container_{port}_{username}_bot{i}"
-            containers.append(bot_container_name)
-            
-            try:
-                success = self.docker_service.start_client_container(game_server_name, port, f"{username}_bot{i}", sim=True)
-                if not success:
-                    logger.error(f"Failed to start bot container {bot_container_name}")
-                else:
-                    await asyncio.sleep(1)  # Small delay between container starts
-                    if not self._check_container_health(bot_container_name):
-                        logger.error(f"Bot container {bot_container_name} is not healthy")
-            except Exception as e:
-                logger.error(f"Error starting bot container {bot_container_name}: {e}")
+        containers = []
+        try:
+            for i in range(settings.BOT_NUMBER_PER_GAME_SIMULATION):
+                bot_container_name = f"client_container_{port}_{username}_bot{i}"
+                containers.append(bot_container_name)
+                self.docker_pool_manager.docker_service.start_client_container(
+                    game_server_name, port, f"{username}_bot{i}", sim=True
+                )
+        except Exception as e:
+            logger.error(f"Failed to start bot containers: {e}")
+            self._cleanup_containers(containers + [game_server_name])
+            self.docker_pool_manager.release_container(port, self.worker_id)
+            await self._update_job_failed(job_id, str(e))
+            return
 
         # Start user container
         user_bot_container_name = f"client_container_{port}_{username}"
-        logger.info(f"Starting user container: {user_bot_container_name}")
-
         try:
-            user_container = self.docker_service.client.containers.run(
+            user_container = self.docker_pool_manager.docker_service.client.containers.run(
                 image=settings.RUNNER_IMAGE,
                 detach=True,
                 name=user_bot_container_name,
             )
-            
-            await asyncio.sleep(2)
-            
-            if not self._check_container_health(user_bot_container_name):
-                raise Exception("User container failed to start properly")
 
             user_container.put_archive("/app", tarstream_clone)
 
-            self.docker_service.connect_container_to_network(
+            self.docker_pool_manager.docker_service.connect_container_to_network(
                 settings.GAME_NETWORK_NAME, user_bot_container_name
             )
 
-            # Install packages with timeout protection
-            logger.info("Installing Python packages...")
-            out = self.docker_service.install_python_package(user_bot_container_name)
+            # Install packages
+            out = self.docker_pool_manager.docker_service.install_python_package(user_bot_container_name)
             if "error" in out.lower():
                 raise Exception(f"Package installation failed: {out}")
-                
-            logger.info("Package installation successful")
 
             # Execute the player bot
             exec_command = f"python main.py --host={game_server_name} --port={port} -s True"
-            logger.info(f"Executing user bot: {exec_command}")
-            
-            # Use timeout protection for user bot execution
-            exit_code, output = await self._safe_exec_run(user_container, exec_command, timeout_seconds=60)
-            if exit_code != 0:
-                logger.error(f"User bot execution failed: {output}")
+            user_container.exec_run(exec_command, detach=True)
 
         except Exception as e:
-            logger.error(f"User container setup failed: {e}")
-            with Session(engine) as session:
-                job.status = JobStatus.FAILED
-                job.error_message = f"User container setup failed: {str(e)}"
-                session.add(job)
-                session.commit()
-                session.refresh(job)
+            logger.error(f"Failed to start user container: {e}")
+            containers.append(user_bot_container_name)
+            self._cleanup_containers(containers + [game_server_name])
+            self.docker_pool_manager.release_container(port, self.worker_id)
+            await self._update_job_failed(job_id, str(e))
             return
 
-        # Monitor game progress
+        # Monitor game execution
         start_time = datetime.datetime.now()
         end_time = start_time + datetime.timedelta(seconds=settings.GAME_RUN_TIMEOUT)
+
         game_completed = False
         error = False
 
         logger.info("Running simulation...")
-        check_count = 0
-        
         while datetime.datetime.now() < end_time:
             try:
-                check_count += 1
-                logger.info(f"Checking game container status (attempt {check_count})...")
-                
-                # Check if all containers are still healthy
-                if not self._check_container_health(game_server_name):
-                    raise Exception("Game server container died")
-                    
-                stat = self.docker_service.check_game_container_status(port, sim=True)
-                logger.info(f"Game status: {stat}")
-                
+                logger.info("Checking game container status...")
+                stat = self.docker_pool_manager.docker_service.check_game_container_status(port, sim=True)
                 if stat == GameStatus.COMPLETED:
-                    score = self.docker_service.get_client_score(user_bot_container_name)
-                    with Session(engine) as session:
-                        logger.info("Game completed successfully.")
-                        job.status = JobStatus.FINISHED
-                        job.result_data = json.dumps({username: score})
-                        session.add(job)
-                        session.commit()
-                        session.refresh(job)
+                    score = self.docker_pool_manager.docker_service.get_client_score(user_bot_container_name)
+                    await self._update_job_completed(job_id, score)
                     game_completed = True
                     break
                 elif stat == GameStatus.NON_EXISTENT:
                     raise Exception("Game server status check failed")
-                    
-                await asyncio.sleep(5)  # Check every 5 seconds instead of 1
-                
+                await asyncio.sleep(5) 
             except Exception as e:
                 logger.error(f"Error during game execution: {e}")
-                with Session(engine) as session:
-                    job.status = JobStatus.FAILED
-                    job.error_message = str(e)
-                    session.add(job)
-                    session.commit()
-                    session.refresh(job)
+                await self._update_job_failed(job_id, str(e))
                 error = True
                 break
 
         if not game_completed and not error:
             logger.error("Game run timed out.")
-            with Session(engine) as session:
-                job.status = JobStatus.FAILED
-                job.error_message = "Game run timed out."
-                session.add(job)
-                session.commit()
-                session.refresh(job)
+            await self._update_job_failed(job_id, "Game run timed out.")
 
-        # Teardown all containers
+        # Cleanup
         containers.append(user_bot_container_name)
-        containers.append(game_server_name)
+        self._cleanup_containers(containers)
         
-        logger.info("Cleaning up containers...")
-        with ThreadPoolExecutor(max_workers=7) as executor:
-            futures = [executor.submit(self.docker_service.stop_and_remove_container, name) for name in containers]
+        # Release container back to pool
+        self.docker_pool_manager.release_container(port, self.worker_id)
+        logger.info(f"Released container on port {port} back to pool")
+        
+        logger.info(f"Simulation task {data['job_id']} completed.")
+
+    async def _requeue_message(self, data: dict):
+        """Requeue the message when no containers are available."""
+        try:
+            # Add a small delay before requeuing to prevent immediate retry
+            await asyncio.sleep(5)
+            
+            # Ensure we have a channel connection
+            if not self.channel:
+                await self.connect()
+            
+            # Get the default exchange and publish message back to the queue
+            message_body = json.dumps(data)
+            assert self.channel is not None  # Type assertion for linter
+            exchange = await self.channel.get_exchange("")
+            await exchange.publish(
+                aio_pika.Message(
+                    body=message_body.encode(),
+                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT
+                ),
+                routing_key=self.queue_name
+            )
+            logger.info(f"Message for job {data['job_id']} requeued due to no available containers")
+        except Exception as e:
+            logger.error(f"Failed to requeue message: {e}")
+            # If requeuing fails, mark job as failed
+            await self._update_job_failed(data['job_id'], "Failed to acquire container and requeue failed")
+
+    async def _update_job_completed(self, job_id: str, result_data):
+        """Update job status to completed."""
+        try:
+            with Session(engine) as session:
+                job = session.exec(select(Job).where(Job.id == job_id)).first()
+                if job:
+                    job.status = JobStatus.FINISHED
+                    job.result_data = json.dumps({job.username: result_data}) if isinstance(result_data, (int, float)) else result_data
+                    session.add(job)
+                    session.commit()
+                    session.refresh(job)
+                    logger.info("Job completed successfully.")
+        except Exception as e:
+            logger.error(f"Failed to update job status to completed: {e}")
+
+    async def _update_job_failed(self, job_id: str, error_message: str):
+        """Update job status to failed."""
+        try:
+            with Session(engine) as session:
+                job = session.exec(select(Job).where(Job.id == job_id)).first()
+                if job:
+                    job.status = JobStatus.FAILED
+                    job.error_message = error_message
+                    session.add(job)
+                    session.commit()
+                    session.refresh(job)
+                    logger.error(f"Job failed: {error_message}")
+        except Exception as e:
+            logger.error(f"Failed to update job status to failed: {e}")
+
+    def _cleanup_containers(self, container_names: list):
+        """Clean up containers using ThreadPoolExecutor."""
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            futures = [executor.submit(self.docker_pool_manager.docker_service.stop_and_remove_container, name) 
+                      for name in container_names]
             for future in futures:
                 try:
-                    future.result(timeout=30)  # 30 second timeout for cleanup
-                except FutureTimeoutError:
-                    logger.error("Container cleanup timed out")
+                    future.result()
                 except Exception as e:
-                    logger.error(f"Error tearing down: {e}")
-
-        self.docker_service.release_port(port) 
-        logger.info(f"Released port {port}")
-        logger.info(f"Simulation task {data['job_id']} completed.")
+                    logger.error(f"Error tearing down container: {e}")
 
 
 
