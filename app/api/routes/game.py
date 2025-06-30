@@ -152,6 +152,40 @@ async def get_all_jobs(
         if not jobs:
             return []
 
+        def parse_result_data(job):
+            """Parse result_data handling different formats for backward compatibility."""
+            if job.status != JobStatus.FINISHED or not job.result_data:
+                return None
+            
+            # Handle case where result_data is already a dict (shouldn't happen, but just in case)
+            if isinstance(job.result_data, dict):
+                return job.result_data
+            
+            # Handle case where result_data is a plain number (legacy data)
+            if isinstance(job.result_data, (int, float)):
+                return {job.username: job.result_data}
+            
+            # Handle string cases
+            if isinstance(job.result_data, str):
+                # Try to parse as JSON first
+                try:
+                    parsed = json.loads(job.result_data)
+                    if isinstance(parsed, dict):
+                        return parsed
+                    # If it's a number stored as string, wrap it
+                    elif isinstance(parsed, (int, float)):
+                        return {job.username: parsed}
+                except json.JSONDecodeError:
+                    # If JSON parsing fails, try to parse as a plain number
+                    try:
+                        score = float(job.result_data)
+                        return {job.username: score}
+                    except ValueError:
+                        # If all parsing fails, return None
+                        return None
+            
+            return None
+
         return [
             JobStatusResponse(
                 job_id=job.id,
@@ -159,7 +193,7 @@ async def get_all_jobs(
                 message="Job status retrieved successfully",
                 status_code=status.HTTP_200_OK,
                 error=None if job.status != JobStatus.FAILED else job.error_message,
-                result_data=None if job.status != JobStatus.FINISHED else job.result_data,
+                result_data=parse_result_data(job),
             )
             for job in jobs
         ]
@@ -198,13 +232,47 @@ async def get_job_status(
                 status_code=status.HTTP_403_FORBIDDEN,
             )
 
+        def parse_result_data(job):
+            """Parse result_data handling different formats for backward compatibility."""
+            if job.status != JobStatus.FINISHED or not job.result_data:
+                return None
+            
+            # Handle case where result_data is already a dict (shouldn't happen, but just in case)
+            if isinstance(job.result_data, dict):
+                return job.result_data
+            
+            # Handle case where result_data is a plain number (legacy data)
+            if isinstance(job.result_data, (int, float)):
+                return {job.username: job.result_data}
+            
+            # Handle string cases
+            if isinstance(job.result_data, str):
+                # Try to parse as JSON first
+                try:
+                    parsed = json.loads(job.result_data)
+                    if isinstance(parsed, dict):
+                        return parsed
+                    # If it's a number stored as string, wrap it
+                    elif isinstance(parsed, (int, float)):
+                        return {job.username: parsed}
+                except json.JSONDecodeError:
+                    # If JSON parsing fails, try to parse as a plain number
+                    try:
+                        score = float(job.result_data)
+                        return {job.username: score}
+                    except ValueError:
+                        # If all parsing fails, return None
+                        return None
+            
+            return None
+
         return JobStatusResponse(
             job_id=job.id,
             job_status=job.status.value,
             message="Job status retrieved successfully",
             status_code=status.HTTP_200_OK,
             error=None if job.status != JobStatus.FAILED else job.error_message,
-            result_data=None if job.status != JobStatus.FINISHED else json.loads(job.result_data),
+            result_data=parse_result_data(job),
         )
 
 
