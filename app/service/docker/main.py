@@ -227,7 +227,7 @@ class DockerService:
         
         try:
             _, output = container.exec_run("python check.py")
-            score = int(output.decode().strip())
+            score = int(float(output.decode().strip()))
             return score
         except Exception as e:
             logger.error(f"Failed to get score from container '{container_name}': {str(e)}")
