@@ -48,7 +48,9 @@ services:
       - backend
 
   worker_1:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
     container_name: sim-worker-1
     command: ["python", "-m", "app.service.rabbitmq.start_simulation_worker", "0"]
     volumes:
@@ -60,7 +62,9 @@ services:
       - backend
 
   worker_2:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
     container_name: sim-worker-2
     command: ["python", "-m", "app.service.rabbitmq.start_simulation_worker", "1"]
     volumes:
@@ -72,7 +76,9 @@ services:
       - backend
 
   worker_3:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
     container_name: sim-worker-3
     command: ["python", "-m", "app.service.rabbitmq.start_simulation_worker", "2"]
     volumes:

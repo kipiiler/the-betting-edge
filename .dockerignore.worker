@@ -1,0 +1,57 @@
+# Documentation and README files
+*.md
+LICENSE
+
+# Git and version control
+.git
+.gitignore
+
+# Python cache and build artifacts
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+.cache
+.coverage
+.pytest_cache
+*.egg-info
+
+# Virtual environments
+env/
+venv/
+.venv
+
+# IDE and editor files
+.vscode
+.idea
+*.swp
+*.swo
+*~
+
+# Testing
+pytest.ini
+
+# Alembic (not needed for workers)
+alembic/
+alembic.ini
+
+# API templates (not needed for workers)
+app/templates/
+app/api/
+app/middleware/
+app/tests/
+app/main.py
+
+# Build and deployment files
+docker-compose.yml
+Dockerfile
+requirements.txt
+
+# Environment files (mounted as volume)
+.env
+.env.*
+
+# Logs
+*.log 
