@@ -4,7 +4,9 @@ import time
 from sqlmodel import Session, select
 from app.service.db.postgres import engine
 from app.models.submission import Submission
+from app.models.user import User
 from app.service.db.utils import delete_username
+from passlib.hash import bcrypt
 
 """
     Execute w/ command: docker compose exec server python app/tests/scripts/populate_sub_users.py
@@ -36,11 +38,30 @@ def delete_submission(token: str, submission_id: str):
     assert response.status_code == 200
     return response.json()
 
-def register_user(username: str, password: str, email: str):
-    response = requests.post(f"{BASE_URL}/auth/register", json={"username": username, "password": password, "email": email})
-    print(f"Response: {response}")
-    assert response.status_code == 201
-    return response.json()
+def register_user_db(username: str, password: str, email: str):
+    """Register user directly in database to avoid email verification issues during testing"""
+    with Session(engine) as db:
+        # Check if user already exists
+        existing_user = db.exec(select(User).where(User.username == username)).first()
+        if existing_user:
+            print(f"User {username} already exists, skipping creation")
+            return
+        
+        # Create new user directly in database
+        user = User(
+            username=username,
+            password=bcrypt.hash(password),
+            email=email,
+            admin=False,
+            is_verified=True,  # Set to True for testing to skip email verification
+            name=username,
+            github=None,
+            discord_username=None,
+            about=None,
+        )
+        db.add(user)
+        db.commit()
+        print(f"User {username} created directly in database")
 
 def login_user(username: str, password: str):
     response = requests.post(f"{BASE_URL}/auth/login", json={"username": username, "password": password})
@@ -87,7 +108,7 @@ def main():
         delete_username(user)
         
         # Create and login users, and populate with final submissions
-        register_user(user, users_pass[user], f"{user}@uw.edu")
+        register_user_db(user, users_pass[user], f"{user}@uw.edu")
         tmp_token = login_user(user, users_pass[user])
         print (f"Uploading submission for user {user} and marking submission as final")
         sub_response = submit_file(tmp_token, "../data/player.py", "../data/requirements.txt")
