@@ -26,7 +26,7 @@ from sqlmodel import select
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
 from app.service.db.postgres import engine
-from app.utils.file import clone_bytes, create_tar_from_files
+from app.utils.file import clone_bytes, create_tar_from_files, check_input_stat
 
 # Get supabase bucket
 SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET")
@@ -378,6 +378,7 @@ class SimulationWorker(MQBaseWorker):
         tar_encoded = data["tarstream"]
         tar_bytes = base64.b64decode(tar_encoded)
         tarstream = io.BytesIO(tar_bytes)
+        tarstream_verify = clone_bytes(tarstream)
         tarstream_clone = clone_bytes(tarstream)
 
         logger.info("Decoded tarstream successfully.")
@@ -408,6 +409,44 @@ class SimulationWorker(MQBaseWorker):
         except Exception as e:
             logger.error(f"❌ Outer DB error: {e}")
             traceback.print_exc()
+
+        # Verify content first with a test container - FAST FAIL before any resource allocation
+        logger.info("Creating test container for file verification...")
+        test_container_name = f"verify_test_{job_id}_{username}"
+        try:
+            test_container = self.docker_pool_manager.docker_service.client.containers.run(
+                image=settings.RUNNER_IMAGE,
+                detach=True,
+                name=test_container_name,
+                mem_limit="100m",
+            )
+            
+            # Upload files to test container
+            test_container.put_archive("/app", tarstream_verify)
+            
+            # Verify content
+            logger.info("Verifying uploaded files...")
+            ok, err = check_input_stat(self.docker_pool_manager.docker_service, test_container_name)
+            
+            # Clean up test container immediately
+            self.docker_pool_manager.docker_service.stop_and_remove_container(test_container_name)
+            
+            if not ok:
+                logger.error(f"File verification failed: {err}")
+                await self._update_job_failed(job_id, f"File verification failed: {err}")
+                return
+            
+            logger.info("File verification passed, proceeding with simulation...")
+            
+        except Exception as e:
+            # Ensure test container is cleaned up even on error
+            try:
+                self.docker_pool_manager.docker_service.stop_and_remove_container(test_container_name)
+            except:
+                pass
+            logger.error(f"Verification setup failed: {e}")
+            await self._update_job_failed(job_id, f"Verification setup failed: {str(e)}")
+            return
 
         # Try to acquire a container from the pool
         logger.info("Attempting to acquire container from pool...")
