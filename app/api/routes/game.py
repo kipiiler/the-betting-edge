@@ -465,6 +465,7 @@ async def run_test_simulation(
         image=settings.RUNNER_IMAGE,
         name=container_name,
         detach=True,
+        mem_limit="100m",
     )
 
     tarstream = create_tar_from_files(

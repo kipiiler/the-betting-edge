@@ -71,6 +71,7 @@ async def upload_file(
         image=settings.RUNNER_IMAGE,
         name=container_name,
         detach=True,
+        mem_limit="100m",
     )
 
     tarstream = create_tar_from_files(
