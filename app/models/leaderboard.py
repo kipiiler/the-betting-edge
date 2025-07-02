@@ -15,9 +15,12 @@ class LeaderBoard(SQLModel, table=True):
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     )
     score: int = Field(nullable=False)
+    tag: Optional[str] = Field(default=None, nullable=True)
     
     user: Optional["User"] = Relationship(back_populates="leaderboard_entries")
 
 class LeaderBoardTopEntry(BaseModel):
     username: str
     score: int
+    tag: Optional[str] = None
+    time_created: datetime
