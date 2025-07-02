@@ -16,6 +16,7 @@ from app.models.game import GameStatus
 from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
 from app.models.submission import Submission
+from app.models.leaderboard import LeaderBoard
 from app.service.docker.main import DockerService
 from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.base_worker import MQBaseWorker
@@ -555,7 +556,7 @@ class SimulationWorker(MQBaseWorker):
             await self._update_job_failed(data['job_id'], "Failed to acquire container and requeue failed")
 
     async def _update_job_completed(self, job_id: str, result_data):
-        """Update job status to completed."""
+        """Update job status to completed and add leaderboard entry for async_run jobs."""
         try:
             with Session(engine) as session:
                 job = session.exec(select(Job).where(Job.id == job_id)).first()
@@ -565,7 +566,30 @@ class SimulationWorker(MQBaseWorker):
                     session.add(job)
                     session.commit()
                     session.refresh(job)
-                    logger.info("Job completed successfully.")
+                    
+                    # Create leaderboard entry for successful async_run simulation
+                    # Extract score from result_data JSON format: {username: score}
+                    try:
+                        if isinstance(result_data, (int, float)):
+                            score = result_data
+                        else:
+                            # Parse the JSON result_data which is in format {username: score}
+                            result_dict = json.loads(job.result_data) if isinstance(job.result_data, str) else job.result_data
+                            score = result_dict.get(job.username, 0) if isinstance(result_dict, dict) else 0
+                    except (json.JSONDecodeError, AttributeError, TypeError):
+                        score = 0
+                        logger.warning(f"Could not parse score from result_data for job {job_id}, using default score 0")
+                    
+                    leaderboard_entry = LeaderBoard(
+                        username=job.username,
+                        score=score,
+                        tag="dev_2025"
+                    )
+                    session.add(leaderboard_entry)
+                    session.commit()
+                    session.refresh(leaderboard_entry)
+                    
+                    logger.info(f"Job completed successfully. Added leaderboard entry for {job.username} with score {score} and tag 'dev_2025'")
         except Exception as e:
             logger.error(f"Failed to update job status to completed: {e}")
 
