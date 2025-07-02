@@ -104,16 +104,21 @@ class DockerService:
             return None
 
     def _start_container(self, image: str, ports: Dict[str, int], name: str, 
-                         environment: Dict[str, str]) -> Optional[Container]:
+                         environment: Dict[str, str], mem_limit: str = None) -> Optional[Container]:
         """Start a new Docker container with the specified configuration."""
         try:
-            container = self.client.containers.run(
-                image,
-                detach=True,
-                name=name,
-                environment=environment,
-                ports=ports  # type: ignore
-            )
+            kwargs = {
+                "image": image,
+                "detach": True,
+                "name": name,
+                "environment": environment,
+                "ports": ports
+            }
+            
+            if mem_limit:
+                kwargs["mem_limit"] = mem_limit
+            
+            container = self.client.containers.run(**kwargs)
             logger.info(f"Container '{name}' started successfully.")
             return container
         except Exception as e:
@@ -195,6 +200,7 @@ class DockerService:
                 environment={
                     "DOCKER_HOST": settings.DOCKER_SOCKET,
                 },
+                mem_limit="100m",
             )
 
             if not container:

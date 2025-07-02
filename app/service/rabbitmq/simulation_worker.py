@@ -244,6 +244,7 @@ class SimulationWorker(MQBaseWorker):
                     image=settings.RUNNER_IMAGE,
                     detach=True,
                     name=user_bot_container_name,
+                    mem_limit="100m",
                 )
                 
                 await asyncio.sleep(2)
@@ -460,6 +461,7 @@ class SimulationWorker(MQBaseWorker):
                 image=settings.RUNNER_IMAGE,
                 detach=True,
                 name=user_bot_container_name,
+                mem_limit="100m",
             )
 
             user_container.put_archive("/app", tarstream_clone)
