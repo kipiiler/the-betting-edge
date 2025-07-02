@@ -16,6 +16,7 @@ from app.models.game import GameStatus
 from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
 from app.models.submission import Submission
+from app.models.leaderboard import LeaderBoard
 from app.service.docker.main import DockerService
 from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.base_worker import MQBaseWorker
@@ -25,7 +26,7 @@ from sqlmodel import select
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
 from app.service.db.postgres import engine
-from app.utils.file import clone_bytes, create_tar_from_files
+from app.utils.file import clone_bytes, create_tar_from_files, check_input_stat
 
 # Get supabase bucket
 SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET")
@@ -377,6 +378,7 @@ class SimulationWorker(MQBaseWorker):
         tar_encoded = data["tarstream"]
         tar_bytes = base64.b64decode(tar_encoded)
         tarstream = io.BytesIO(tar_bytes)
+        tarstream_verify = clone_bytes(tarstream)
         tarstream_clone = clone_bytes(tarstream)
 
         logger.info("Decoded tarstream successfully.")
@@ -407,6 +409,44 @@ class SimulationWorker(MQBaseWorker):
         except Exception as e:
             logger.error(f"❌ Outer DB error: {e}")
             traceback.print_exc()
+
+        # Verify content first with a test container - FAST FAIL before any resource allocation
+        logger.info("Creating test container for file verification...")
+        test_container_name = f"verify_test_{job_id}_{username}"
+        try:
+            test_container = self.docker_pool_manager.docker_service.client.containers.run(
+                image=settings.RUNNER_IMAGE,
+                detach=True,
+                name=test_container_name,
+                mem_limit="100m",
+            )
+            
+            # Upload files to test container
+            test_container.put_archive("/app", tarstream_verify)
+            
+            # Verify content
+            logger.info("Verifying uploaded files...")
+            ok, err = check_input_stat(self.docker_pool_manager.docker_service, test_container_name)
+            
+            # Clean up test container immediately
+            self.docker_pool_manager.docker_service.stop_and_remove_container(test_container_name)
+            
+            if not ok:
+                logger.error(f"File verification failed: {err}")
+                await self._update_job_failed(job_id, f"File verification failed: {err}")
+                return
+            
+            logger.info("File verification passed, proceeding with simulation...")
+            
+        except Exception as e:
+            # Ensure test container is cleaned up even on error
+            try:
+                self.docker_pool_manager.docker_service.stop_and_remove_container(test_container_name)
+            except:
+                pass
+            logger.error(f"Verification setup failed: {e}")
+            await self._update_job_failed(job_id, f"Verification setup failed: {str(e)}")
+            return
 
         # Try to acquire a container from the pool
         logger.info("Attempting to acquire container from pool...")
@@ -555,7 +595,7 @@ class SimulationWorker(MQBaseWorker):
             await self._update_job_failed(data['job_id'], "Failed to acquire container and requeue failed")
 
     async def _update_job_completed(self, job_id: str, result_data):
-        """Update job status to completed."""
+        """Update job status to completed and add leaderboard entry for async_run jobs."""
         try:
             with Session(engine) as session:
                 job = session.exec(select(Job).where(Job.id == job_id)).first()
@@ -565,7 +605,30 @@ class SimulationWorker(MQBaseWorker):
                     session.add(job)
                     session.commit()
                     session.refresh(job)
-                    logger.info("Job completed successfully.")
+                    
+                    # Create leaderboard entry for successful async_run simulation
+                    # Extract score from result_data JSON format: {username: score}
+                    try:
+                        if isinstance(result_data, (int, float)):
+                            score = result_data
+                        else:
+                            # Parse the JSON result_data which is in format {username: score}
+                            result_dict = json.loads(job.result_data) if isinstance(job.result_data, str) else job.result_data
+                            score = result_dict.get(job.username, 0) if isinstance(result_dict, dict) else 0
+                    except (json.JSONDecodeError, AttributeError, TypeError):
+                        score = 0
+                        logger.warning(f"Could not parse score from result_data for job {job_id}, using default score 0")
+                    
+                    leaderboard_entry = LeaderBoard(
+                        username=job.username,
+                        score=score,
+                        tag="dev_2025"
+                    )
+                    session.add(leaderboard_entry)
+                    session.commit()
+                    session.refresh(leaderboard_entry)
+                    
+                    logger.info(f"Job completed successfully. Added leaderboard entry for {job.username} with score {score} and tag 'dev_2025'")
         except Exception as e:
             logger.error(f"Failed to update job status to completed: {e}")
 
