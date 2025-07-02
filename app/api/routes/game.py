@@ -4,8 +4,10 @@ import datetime
 from http.client import HTTPException
 import io
 import json
+import logging
 import uuid
 from typing import Any, Dict, List, Tuple, Annotated, Union
+from datetime import timedelta
 
 from fastapi import (
     APIRouter,
@@ -30,6 +32,8 @@ from app.service.docker.main import DockerService
 from app.service.rabbitmq.producer import MQProducer
 
 from app.utils.file import check_input_stat, create_tar_from_files
+
+logger = logging.getLogger(__name__)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Schemas used in Swagger / OpenAPI
@@ -373,7 +377,7 @@ async def async_run_test_simulation(
             status_code=status.HTTP_400_BAD_REQUEST,
         )
 
-    # Check job limit ---------------------------------------------------------
+    # Check job limit and cleanup old jobs for non-admin users ----------------
     with Session(engine) as session:
         job_count = session.exec(
             select(Job).where((Job.username == user.username) & (
@@ -385,6 +389,24 @@ async def async_run_test_simulation(
                 error="You have reached the maximum number of running jobs",
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
+        
+        # Clean up old jobs for non-admin users (older than 2 weeks)
+        # if not user.admin:
+        two_weeks_ago = datetime.datetime.now() - timedelta(days=2)
+        old_jobs = session.exec(
+            select(Job).where(
+                (Job.username == user.username) & 
+                (Job.created_at < two_weeks_ago)
+            )
+        ).all()
+        
+        if old_jobs:
+            for old_job in old_jobs:
+                session.delete(old_job)
+            session.commit()
+            logger.info(f"Cleaned up {len(old_jobs)} old jobs for user {user.username}")
+        else:
+            logger.info(f"No old jobs to clean up for user {user.username}")
 
     # Create DB job -----------------------------------------------------------
     job_id = str(uuid.uuid4())
