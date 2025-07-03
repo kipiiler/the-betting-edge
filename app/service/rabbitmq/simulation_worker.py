@@ -230,6 +230,7 @@ class SimulationWorker(MQBaseWorker):
             return
 
         containers = []
+        container_to_user = {} 
         tasks = {} # store user -> task
         # Create container for each user -------------------------------------------------------------
         try:
@@ -239,6 +240,7 @@ class SimulationWorker(MQBaseWorker):
                 logger.info(f"Starting user container: {user_bot_container_name}")
                 # Store the container name
                 containers.append(user_bot_container_name)
+                container_to_user[user_bot_container_name] = username
 
                 user_container = self.docker_pool_manager.docker_service.client.containers.run(
                     image=settings.RUNNER_IMAGE,
@@ -321,14 +323,8 @@ class SimulationWorker(MQBaseWorker):
                 
                 if stat == GameStatus.COMPLETED:
                     # Get result of all the users
-                    for user_bot_container_name in containers:
+                    for user_bot_container_name, username in container_to_user.items():
                         score = self.docker_pool_manager.docker_service.get_client_score(user_bot_container_name)
-                        
-                        # get the username
-                        parts = user_bot_container_name.split('_')
-                        username = parts[-1]
-                        
-                        # Store user's score
                         users_result[username] = score
 
                     with Session(engine) as session:
