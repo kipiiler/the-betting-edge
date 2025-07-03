@@ -237,6 +237,26 @@ async def get_all_submissions(user = Depends(require_admin)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@router.get("/users/with-final")
+async def get_users_with_final_submission(user=Depends(require_admin)):
+    try:
+        with Session(engine) as session:
+            statement = (
+                select(Submission.username)
+                .where(Submission.final == True)
+                .group_by(Submission.username) # just incase multiple final sub
+            )
+
+            results = session.exec(statement).all()
+
+        return {
+            "message": "Users with final submission retrieved successfully",
+            "users_list": results,
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.get("/files/{file_name}")
 async def download_file(file_name: str):
     try:
