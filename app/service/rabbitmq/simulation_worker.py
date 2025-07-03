@@ -69,7 +69,7 @@ class SimulationWorker(MQBaseWorker):
         else:
             logger.error(f"Unknown message type: {message_type}")
 
-    async def _safe_exec_run(self, container, command, timeout_seconds=30):
+    async def _safe_exec_run(self, container, command, timeout_seconds=300):
         """Execute command in container with timeout protection."""
         try:
             logger.info(f"Executing command in container {container.name}: {command}")
