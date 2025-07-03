@@ -123,12 +123,10 @@ async def test_echo_worker() -> MessageResponse:
     The worker simply prints the message, verifying the queue/worker plumbing.
     """
 
-    async def task() -> None:
-        producer = MQProducer()
-        await producer.send_message("echo_queue", {"message": "Hello, World!"})
-        await producer.close()
-
-    asyncio.create_task(task())
+    producer = MQProducer()
+    await producer.send_message("echo_queue", {"message": "Hello, World!"})
+    await producer.close()
+    
     return MessageResponse(message="Message sent to echo worker")
 
 
@@ -280,6 +278,48 @@ async def get_job_status(
         )
 
 
+@router.delete(
+    "/job/{job_id}",
+    summary="Delete a simulation job (admin only)",
+    response_model=MessageResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        404: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+)
+async def delete_job(
+    job_id: str,
+    user: User = Depends(require_admin),
+):
+    """
+    Delete a simulation job by ID. Only admins can delete jobs.
+    This will permanently remove the job from the database.
+    """
+    with Session(engine) as session:
+        job = session.get(Job, job_id)
+        if not job:
+            return ErrorResponse(
+                error="Job not found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        # Store job info for response message
+        job_username = job.username
+        job_status = job.status.value
+
+        # Delete the job
+        session.delete(job)
+        session.commit()
+
+        logger.info(f"Admin {user.username} deleted job {job_id} (user: {job_username}, status: {job_status})")
+
+        return MessageResponse(
+            message=f"Job {job_id} deleted successfully"
+        )
+
+
 @router.post(
     "/async_run_user",
     summary="Submit a list of users and print out the users and the associated files.",
@@ -325,19 +365,16 @@ async def async_run_user_simulation(
         session.commit()
         
     # send the job to the queue
-    async def send_users_list() -> None:
-        producer = MQProducer()
-        await producer.send_message(
-            "simulation_queue", { # send to the simulation_queue queue
-                "job_id": job_id,
-                "username": user.username,
-                "users_list": users_list,
-                "type": SimulationMessageType.RUN_USER.value, # set the SimulationMessageType to RUN_USER
-            }
-        )
-        await producer.close()
-    
-    asyncio.create_task(send_users_list())
+    producer = MQProducer()
+    await producer.send_message(
+        "simulation_queue", { # send to the simulation_queue queue
+            "job_id": job_id,
+            "username": user.username,
+            "users_list": users_list,
+            "type": SimulationMessageType.RUN_USER.value, # set the SimulationMessageType to RUN_USER
+        }
+    )
+    await producer.close()
 
     return SimulationQueuedResponse(job_id=job_id, message="Simulation started for specified users")
 
@@ -361,7 +398,7 @@ async def async_run_test_simulation(
     user: User = Depends(require_user),
 ):
     """
-    Upload `player.py` + `requirements.txt` and queue a simulation run.
+    Upload `player.py` + `requirements.txt` and queue a simulation run.
     Check status in `/sim/status/{job_id}`.   
     """
     # Filename checks ---------------------------------------------------------
@@ -420,23 +457,20 @@ async def async_run_test_simulation(
         {"player.py": python_file, "requirements.txt": packages_file}
     )
 
-    async def encode_and_send(stream: io.BytesIO) -> None:
-        tar_encoded = base64.b64encode(stream.getvalue()).decode("utf-8")
-        producer = MQProducer()
-        await producer.send_message(
-            "simulation_queue",
-            {
-                "job_id": job_id,
-                "python_file": python_file.filename,
-                "packages_file": packages_file.filename,
-                "tarstream": tar_encoded,
-                "username": user.username,
-                "type": SimulationMessageType.RUN.value,
-            },
-        )
-        await producer.close()
-
-    asyncio.create_task(encode_and_send(tarstream))
+    tar_encoded = base64.b64encode(tarstream.getvalue()).decode("utf-8")
+    producer = MQProducer()
+    await producer.send_message(
+        "simulation_queue",
+        {
+            "job_id": job_id,
+            "python_file": python_file.filename,
+            "packages_file": packages_file.filename,
+            "tarstream": tar_encoded,
+            "username": user.username,
+            "type": SimulationMessageType.RUN.value,
+        },
+    )
+    await producer.close()
 
     return SimulationQueuedResponse(job_id=job_id, message="Files uploaded and simulation started")
 
