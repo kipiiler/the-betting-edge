@@ -226,7 +226,7 @@ async def get_all_submissions(user = Depends(require_admin)):
                     "username": sub.username,
                     "created_at": sub.created_at.isoformat(),
                     "player_file": sub.player_file,
-                    "package_file": sub.package_file,
+                    "package_file": sub.package_file
                 }
                 submission_list.append(submission)
             return {
