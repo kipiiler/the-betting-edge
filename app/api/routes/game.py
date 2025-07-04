@@ -114,36 +114,37 @@ ReqsFile = Annotated[
 
 # ───── Endpoints ──────────────────────────────────────────────────────────────
 @router.post(
-    "/log",
-    summary="Submit a game log for storage",
+    "/admin/run_game",
+    summary="[Admin] Run a game and store the log",
     response_model=MessageResponse,
-    status_code=status.HTTP_201_CREATED,
-    responses={
-        400: {"model": ErrorResponse}, 
-        409: {"model": ErrorResponse}
-        },
+    status_code=status.HTTP_200_OK,
+    responses={500: {"model": ErrorResponse}},
 )
-def create_game_log(log_data: GameLogCreate):
-    """
-    Receives a JSON object representing a completed poker game
-    and stores it in the database for later replay.
-    """
-    with Session(engine) as session:
-        existing_log = session.exec(select(GameLog).where(GameLog.game_uuid == log_data.gameId)).first()
-        if existing_log:
-            return ErrorResponse(
-                error=f"A game log with gameId '{log_data.gameId}' already exists.",
-                status_code=status.HTTP_409_CONFLICT,
-            )
-        new_log = GameLog(
-            game_uuid=log_data.gameId,
-            game_data=log_data.dict()
+def admin_run_game():
+    """Admin endpoint to spin up a pokerden-engine container. Run one game with 6 players, 
+        save the log to the db and then shut down the container"""
+    docker_service = DockerService()
+    container_name = f"admin-game-{uuid.uuid4()}"
+    num_players = 6
+
+    try:
+        container = docker_service.client.containers.run(
+            image=settings.GAME_ENGINE_IMAGE,
+            name=container_name,
+            detach=True,
         )
 
-        session.add(new_log)
-        session.commit()
+        success, message = docker_service.run_game_and_save_log(container.name, num_players)
+
+        if not success:
+            return ErrorResponse(error=message, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return MessageResponse(message=message)
+    except Exception as e:
+        return ErrorResponse(error=str(e), status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    finally:
+        docker_service.stop_and_remove_container(container_name)
         
-        return MessageResponse(message=f"Game log {log_data.gameId} successfully saved.")
+
 
 @router.get(
     "/log/{game_uuid}",
