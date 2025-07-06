@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlmodel import Session, select
 from pydantic import BaseModel
-from typing import Annotated
+from typing import Annotated, Optional
 
 from app.middleware.auth import require_admin, require_user
 from app.service.db.postgres import engine
@@ -23,10 +23,40 @@ class UserInfoResponse(BaseModel):
     username: str
     admin: bool
 
+class UserSearchResponse(BaseModel):
+    username: str
+    name: Optional[str] = None
+    github: Optional[str] = None
+    discord_username: Optional[str] = None
+    about: Optional[str] = None
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Router
 # ──────────────────────────────────────────────────────────────────────────────
 
+@router.get("/search", response_model=list[UserSearchResponse])
+def search_users(
+    q: Annotated[str, Query(description="Search query to find users by name or username")]
+):
+    """Search for users by name or username"""
+    with Session(engine) as db:
+        # Search users where name or username contains the query (case-insensitive)
+        users = db.exec(
+            select(User).where(
+                (User.name.ilike(f"%{q}%")) | 
+                (User.username.ilike(f"%{q}%"))
+            )
+        ).all()
+    
+    return [
+        {
+            "username": user.username,
+            "name": user.name,
+            "github": user.github,
+            "discord_username": user.discord_username,
+            "about": user.about
+        } for user in users
+    ]
 
 @router.get("/me", response_model=UserInfoResponse)
 def get_my_info(user: Annotated[User, Depends(require_user)]):

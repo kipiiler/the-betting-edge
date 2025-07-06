@@ -1,10 +1,13 @@
 # ───── Helpers ────────────────────────────────────────────────────────────────
 import io
 import tarfile
-from typing import Tuple
-from fastapi import UploadFile
+from typing import Tuple, Union, Protocol
 
 from app.service.docker.main import DockerService
+
+# Protocol for file-like objects (works with both UploadFile and SimpleNamespace)
+class FileProtocol(Protocol):
+    file: io.IOBase
 
 def clone_bytes(file: io.BytesIO) -> io.BytesIO:
     """Clone a BytesIO object."""
@@ -27,7 +30,7 @@ def extract_file_from_tar(tar_file: io.BytesIO) -> dict[str, bytes]:
                 extracted_files[member.name] = file_obj.read()
         return extracted_files
 
-def create_tar_from_files(files: dict[str, UploadFile]) -> io.BytesIO:
+def create_tar_from_files(files: dict[str, FileProtocol]) -> io.BytesIO:
     """Package uploaded files into an in‑memory tar archive."""
     tarstream = io.BytesIO()
     with tarfile.open(fileobj=tarstream, mode="w") as tar:

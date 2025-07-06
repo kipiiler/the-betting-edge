@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     GAME_NETWORK_NAME: str = "husky_game_network"
 
     BOT_NUMBER_PER_GAME_SIMULATION: int = 5
+    NUM_PLAYERS_PER_GAME: int = 6
 
     RABBITMQ_URL    : str = "amqp://guest:guest@rabbit-mq:5672/"
     WORKER_RETRY_COUNT: int = 3
@@ -35,5 +36,10 @@ class Settings(BaseSettings):
     API_URL: str = os.getenv("API_URL", "http://localhost:8002")
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
     VERIFIED_TOKEN_TTL: int = 30*60
+    # Docker Pool Management Settings
+    DOCKER_POOL_SIZE: int = 3  # Number of idle game server containers to maintain
+    DOCKER_POOL_MONITOR_INTERVAL: int = 30  # Seconds between pool health checks
+    DOCKER_CONTAINER_ACQUISITION_TIMEOUT: int = 30  # Seconds to wait for available container
+    DOCKER_POOL_MAX_RETRIES: int = 3  # Max retries when no containers available
 
 settings = Settings()

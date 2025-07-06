@@ -5,3 +5,4 @@ class SimulationMessageType(str, PyEnum):
     Enum for simulation message types.
     """
     RUN = "RUN"
+    RUN_USER = "RUN_USER"
