@@ -21,6 +21,7 @@ from app.service.docker.main import DockerService
 from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.base_worker import MQBaseWorker
 from app.service.db.supabase import SupabaseBucketService
+from app.service.rabbitmq.producer import MQProducer
 from sqlmodel import select
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
@@ -60,6 +61,7 @@ class SimulationWorker(MQBaseWorker):
         handlers = {
             SimulationMessageType.RUN.value: self._handle_run,
             SimulationMessageType.RUN_USER.value: self._handle_run_user, # points RUN_USER enum val to _handle_run_user function
+            SimulationMessageType.SCALE_DOCKER.value: self._handle_scale_docker
         }
 
         handler = handlers.get(message_type)
@@ -116,7 +118,213 @@ class SimulationWorker(MQBaseWorker):
         except Exception as e:
             logger.error(f"Health check failed for {container_name}: {e}")
             return False
+    
+            
+    async def _handle_scale_docker (self, data: dict):
+        """
+            Handle scale docker message type
+            Determine type of scaling based on current total container and target size.
+        """
+        job_id = data['job_id']
+        target_size = data['target_size']
+
+        # Update job db to running ---------------------------------------
+        try:
+            with Session(engine) as session:
+                job = session.exec(select(Job).where(Job.id == job_id)).first()
+                logger.info(f"Queried job: {job}")
+                if not job:
+                    logger.error(f"Job ID {job_id} not found in the database.")
+                    return
+            
+                job.status = JobStatus.RUNNING
+                session.add(job)
+                logger.info("Added job with updated status, about to commit...")
+
+                try: 
+                    session.commit()
+                    logger.info("Commit succceeded")
+                    session.refresh(job)
+                except Exception as e:
+                    logger.error(f"❌ Commit failed: {e}")
+                    traceback.print_exc()
+        except Exception as e:
+            logger.error(f"❌ Outer DB error: {e}")
+            traceback.print_exc()
+
+        # Get Pool information and determine scaling ----------------------------
+        pool_manager = self.docker_pool_manager
+        status = pool_manager.get_pool_status()
+        total_containers = status['total_containers']
+
+        if (total_containers == target_size):
+            # No Scale
+            logger.info("No scaling needed, pool already at target size")
+            self._commit_scale_finished(job_id, "Pool already at target size")
+            return
+        elif (target_size > total_containers):
+            # Scale up
+            logger.info(f"Scaling UP from {total_containers} → {target_size}")
+            await self._scale_up_docker(data, total_containers)
+            return
+        elif (target_size < total_containers):
+            # Scale down
+            logger.info(f"Scaling DOWN from {total_containers} → {target_size}")
+            await self._scale_down_docker(data, total_containers)
+    
+    async def _scale_up_docker(self, data: dict, total_containers: int):
+        """
+            Scale up container up to target_size
+        """
+        job_id = data['job_id']
+        target_size = data['target_size']
+        logger.info(f"Starting scale-up: need {target_size - total_containers} new containers") 
+
+        try:
+            # Adding container up to target_size
+            for _ in range(target_size - total_containers):
+                # Reattempt for failure
+                for attempt in range(settings.SCALE_DOCKER_MAX_RETRIES):
+                    added_container = self.docker_pool_manager._add_container_to_pool()
+                    if not added_container:
+                        logger.warning(f"Attempt {attempt + 1} failed to add container. Retrying...")
+                        await asyncio.sleep(4)
+                    else:
+                        logger.info("Container added successfully")
+                        break
+                else:
+                    raise Exception(f"Could not create a new container after {settings.SCALE_DOCKER_MAX_RETRIES} retries")
+            
+            logger.info("Scale-up finished, committing success")
+            self._commit_scale_finished(job_id, "Scale up completed successfully.")
+
+        except Exception as e:
+            curr_status = self.docker_pool_manager.get_pool_status()
+            curr_total_container = curr_status['total_containers']
+            error_message = f"""Failed to scale up container: {e}, current total number of container is  
+                            {curr_total_container} but target_size is {target_size}"""
+            logger.error(error_message)
+            self._commit_scale_failed(job_id, error_message)
+
+        return
+
+    async def _scale_down_docker(self, data: dict, total_containers: int):
+        """
+            Scale down container up to target_size
+        """
+        job_id = data['job_id']
+        target_size = data['target_size']
+        job_retries = data['job_retries']
+
+        # Get num of containers to be removed
+        to_remove_count = total_containers - target_size
+        logger.info(f"Need to remove {to_remove_count} containers")
+
+        # Remove idle containers first
+        try: 
+            idle_containers = self.docker_pool_manager._get_pool_containers()
+            for container in idle_containers:
+                if to_remove_count == 0:
+                    self._commit_scale_finished(job_id, "Scale down completed successfully.")
+                    return
+                
+                logger.info(f"Removing idle {container.container_name}")
+                self.docker_pool_manager._remove_container_from_pool(container)
+                to_remove_count -= 1
+        except Exception as e:
+            logger.error(f"Error removing idle containers: {e}") 
         
+        # Remove active containers if needed
+        try:
+            if (to_remove_count == 0):
+                self._commit_scale_finished(job_id, "Scale down completed successfully.")
+                return
+            elif (to_remove_count > 0):
+                active_containers = self.docker_pool_manager._get_active_containers()
+                for container in active_containers:
+                    if to_remove_count == 0:
+                        self._commit_scale_finished(job_id, "Scale down completed successfully.")
+                        return
+                    
+                    game_status = self.docker_pool_manager.docker_service.check_game_container_status(container.port, sim=self.sim_mode)
+                    if game_status == GameStatus.IN_PROGRESS:
+                        logger.info(f"Container {container.container_name} is running a game, skip")
+                        continue
+                    else:
+                        logger.info(f"Removing active {container.container_name}") 
+                        self.docker_pool_manager._remove_container_from_pool(container)
+                        to_remove_count -= 1
+
+        except Exception as e:
+            logger.error(f"Error removing active containers: {e}")
+        
+        if (to_remove_count == 0):
+            self._commit_scale_finished(job_id, "Scale down completed successfully.")
+            return
+        elif (to_remove_count > 0):
+            # case where scaling down is not done yet 
+            # if already 3 retries, set job to failed
+            if job_retries > settings.SCALE_DOCKER_MAX_RETRIES:
+                curr_status = self.docker_pool_manager.get_pool_status()
+                curr_total_container = curr_status['total_containers']
+                failed_message = f"""Failed to scale down container after {settings.SCALE_DOCKER_MAX_RETRIES} tries, current total number of container is 
+                                    {curr_total_container} but target_size is {target_size}"""
+                self._commit_scale_failed(job_id, failed_message)
+            else:
+                # send back to the queue for retries
+                # [TODO] might need to fix impl
+                try:
+                    logger.info(f"Requeueing scale-down (retry {job_retries+1})") 
+                    await asyncio.sleep(5)
+                    producer = MQProducer()
+                    await producer.send_message(
+                        "simulation_queue", {
+                            "job_id": data['job_id'],
+                            "username": data['username'],
+                            "target_size": data['target_size'],
+                            "job_retries": job_retries + 1,
+                            "type": SimulationMessageType.SCALE_DOCKER.value
+                        }
+                    )
+                    await producer.close()
+                    
+                except Exception as e:
+                    logger.error(f"Requeue scaling down failed: {e}")
+                    traceback.print_exc()
+
+    def _commit_scale_finished(self, job_id: int, message: str): 
+        """
+            Set job DB to finished
+        """
+        try:
+            with Session(engine) as session:
+                job = session.exec(select(Job).where(Job.id == job_id)).first()
+                job.status = JobStatus.FINISHED
+                job.result_data = json.dumps({"message": message}) #[TODO] fix this prob
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+        except Exception as e:
+            logger.error(f"❌ Outer DB error: {e}")
+            traceback.print_exc()
+    
+    def _commit_scale_failed(self, job_id: int, message: str): 
+        """
+            Set job DB to failed
+        """
+        try:
+            with Session(engine) as session:
+                job = session.exec(select(Job).where(Job.id == job_id)).first()
+                job.status = JobStatus.FAILED
+                job.result_data = json.dumps({"message": message}) #[TODO] fix this prob
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+        except Exception as e:
+            logger.error(f"❌ Outer DB error: {e}")
+            traceback.print_exc()
+    
+    
     async def _handle_run_user(self, data: dict):
         """
             Handle run_user message type.
