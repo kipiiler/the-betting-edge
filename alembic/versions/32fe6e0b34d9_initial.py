@@ -61,7 +61,7 @@ def upgrade() -> None:
     op.create_table('job',
         sa.Column('id', sa.String(), nullable=False),
         sa.Column('username', sa.String(), nullable=True),
-        sa.Column('status', sa.Enum('Pending', 'Running', 'Finished', 'Failed', name='jobstatus'), nullable=False),
+        sa.Column('status', sa.Enum('PENDING', 'RUNNING', 'FINISHED', 'FAILED', name='jobstatus'), nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
         sa.Column('completed_at', sa.DateTime(), nullable=True),
         sa.Column('error_message', sa.String(), nullable=True),

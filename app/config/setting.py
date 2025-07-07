@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     MAX_JOB_RUNNING_PER_USER: int = 2
 
     SENDGRID_API_KEY: str = os.getenv("SENDGRID_API_KEY", "YOUR_SENDGRID_API_KEY_HERE")
-    MAIL_FROM_EMAIL: str = os.getenv("MAIL_FROM_EMAIL", "no-mail@atc.com")
+    MAIL_FROM_EMAIL: str = os.getenv("MAIL_FROM_EMAIL", "uwfeclub@gmail.com")
     REDIS_URL: str = os.getenv("REDIS_URL", "redis")
     API_URL: str = os.getenv("API_URL", "http://localhost:8002")
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
