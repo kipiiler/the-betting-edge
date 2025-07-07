@@ -283,6 +283,7 @@ async def whoami(request: Request):
             discord_username=user.discord_username,
             about=user.about,
             admin=user.admin,
+            is_verified=user.is_verified,
         )
 
 
