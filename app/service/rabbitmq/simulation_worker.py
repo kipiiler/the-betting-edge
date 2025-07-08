@@ -9,10 +9,11 @@ import logging
 import traceback
 import os
 import aio_pika
+import tarfile
 
 from sqlmodel import Session
 from app.config.setting import settings
-from app.models.game import GameStatus
+from app.models.game import GameStatus, GameLog
 from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
 from app.models.submission import Submission
@@ -22,6 +23,7 @@ from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.base_worker import MQBaseWorker
 from app.service.db.supabase import SupabaseBucketService
 from sqlmodel import select
+from typing import Tuple
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
@@ -126,6 +128,7 @@ class SimulationWorker(MQBaseWorker):
         print(f"Running simulation for job ID: {data['job_id']}")
         job_id = data['job_id']
         users_list = data['users_list']
+        logger.info(f"Worker {self.name} processing job {job_id} to run a game between users: {users_list}")
 
         # Update the job db status to running --------------------------
         try:
@@ -325,28 +328,27 @@ class SimulationWorker(MQBaseWorker):
                 
                 if stat == GameStatus.COMPLETED:
                     # Get result of all the users
-                    for user_bot_container_name, username in container_to_user.items():
-                        score = self.docker_pool_manager.docker_service.get_client_score(user_bot_container_name)
-                        users_result[username] = score
+                    logger.info(f"Job {job_id}: Game completed. Retrieving log file from {game_server_name}...")
 
-                    with Session(engine) as session:
-                        logger.info("Game completed successfully.")
-                        job.status = JobStatus.FINISHED
-                        # Store result_data in user -> result mapping format
-                        job.result_data = json.dumps(users_result)
-                        session.add(job)
-                        session.commit()
-                        session.refresh(job)
+                    success, message = self.save_log_from_completed_container(game_server_name)
+
+                    if success:
+                        logger.info(f"Job {job_id} successfully saved game log: {message}")
+                        await self._update_job_status(job_id, JobStatus.FINISHED, result_data=message)
+                    else:
+                        await self._update_job_failed(job_id, f"Failed to save game log: {message}")
+                    
                     game_completed = True
                     break
                 elif stat == GameStatus.NON_EXISTENT:
                     raise Exception("Game server status check failed")
-                    
+                
                 await asyncio.sleep(5)  # Check every 5 seconds instead of 1
                 
             except Exception as e:
                 logger.error(f"Error during game execution: {e}")
                 await self._update_job_failed(job_id, str(e))
+                game_completed = False
                 error = True
                 break
 
@@ -363,6 +365,76 @@ class SimulationWorker(MQBaseWorker):
         logger.info(f"Released container on port {port} back to pool")
         
         logger.info(f"Simulation task {data['job_id']} completed.")
+
+    def save_log_from_completed_container(self, container_name: str) -> Tuple[bool, str]:
+        """
+        Retrieves game log from an already completed container and saves it into the db.
+        """
+        docker_service = self.docker_pool_manager.docker_service
+        try:
+            container = docker_service._get_container(container_name)
+            if not container:
+                return False, f"Container '{container_name}' not found."
+            
+            ls_command = "ls /app/output"
+            exit_code, (stdout, stderr) = container.exec_run(cmd=ls_command)
+            if exit_code != 0:
+                return False, f"Could not list files in /app/output: {stderr.decode()}"
+            
+            files = stdout.decode().splitlines()
+            log_filename = next((f for f in files if f.startswith("game_log_") and f.endswith(".json")), None)
+            if not log_filename:
+                return False, "Game log file not found in container output."
+            
+            log_filepath = f"/app/output/{log_filename}"
+            bits, stat = container.get_archive(log_filepath)
+
+            file_obj = io.BytesIO()
+            for chunk in bits:
+                file_obj.write(chunk)
+            file_obj.seek(0)
+
+            with tarfile.open(fileobj=file_obj) as tar:
+                member = tar.getmembers()[0]
+                extracted_file = tar.extractfile(member)
+                if not extracted_file:
+                    return False, "Failed to extract log from tar."
+                
+                game_data = json.loads(extracted_file.read().decode('utf-8'))
+
+            game_uuid = game_data.get("gameId")
+            if not game_uuid:
+                return False, "Log JSON missing gameId."
+                
+            with Session(engine) as session:
+                if session.get(GameLog, uuid.UUID(game_uuid)):
+                    return True, f"Game log {game_uuid} already existed."
+                
+                new_log = GameLog(id=uuid.UUID(game_uuid), game_uuid=game_uuid, game_data=game_data)
+                session.add(new_log)
+                session.commit()
+            
+            return True, f"Game log {game_uuid} saved."
+        
+        except Exception as e:
+            logger.error(f"Exception in save_log_from_completed_container: {e}")
+            return False, str(e)
+        
+    async def _update_job_status(self, job_id: str, status: JobStatus, result_data: str = None):
+        """
+        Helper for updating job status.
+        """
+        try:
+            with Session(engine) as session:
+                job = session.get(Job, job_id)
+                if job:
+                    job.status = status
+                    if result_data:
+                        job.result_data = result_data
+                    session.add(job)
+                    session.commit()
+        except Exception as e:
+            logger.error(f"Failed to update job status for {job_id}: {e}")
 
     async def _handle_run(self, data: dict):
         """

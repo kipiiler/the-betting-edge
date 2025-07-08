@@ -125,39 +125,6 @@ ReqsFile = Annotated[
 
 
 # ───── Endpoints ──────────────────────────────────────────────────────────────
-@router.post(
-    "/admin/run_game",
-    summary="[Admin] Run a game and store the log",
-    response_model=MessageResponse,
-    status_code=status.HTTP_200_OK,
-    responses={500: {"model": ErrorResponse}},
-)
-def admin_run_game():
-    """Admin endpoint to spin up a pokerden-engine container. Run one game with 6 players, 
-        save the log to the db and then shut down the container"""
-    docker_service = DockerService()
-    container_name = f"admin-game-{uuid.uuid4()}"
-    num_players = 6
-
-    try:
-        container = docker_service.client.containers.run(
-            image=settings.GAME_ENGINE_IMAGE,
-            name=container_name,
-            detach=True,
-        )
-
-        success, message = docker_service.run_game_and_save_log(container.name, num_players)
-
-        if not success:
-            return ErrorResponse(error=message, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        return MessageResponse(message=message)
-    except Exception as e:
-        return ErrorResponse(error=str(e), status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
-    finally:
-        docker_service.stop_and_remove_container(container_name)
-        
-
-
 @router.get(
     "/log/{game_uuid}",
     summary="Retrieve a specific game log by its UUID",

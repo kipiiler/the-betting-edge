@@ -8,7 +8,8 @@ from docker.models.containers import Container
 from docker.errors import ImageNotFound, NotFound, APIError
 import tarfile
 import json
-from sqlmodel import Session
+import uuid
+from sqlmodel import Session, select
 from app.service.db.postgres import engine
 
 from app.config.setting import settings
@@ -439,13 +440,13 @@ class DockerService:
         
         try:
             logger.info(f"Executing game in container {container_name} for {num_players} players...")
-            game_command = f"python main.py --players {num_players}"
-            exit_code, (stdout, stderr) = container.exec_run(cmd=game_command)
+            game_command = f"python main.py --players {num_players} --sim"
+            exit_code, output = container.exec_run(cmd=game_command)
+            output_str = output.decode('utf-8')
 
             if exit_code != 0:
-                error_message = stderr.decode('utf-8') if stderr else stdout.decode('utf-8')
-                logger.error(f"Error running game in container {container_name}: {error_message}")
-                return False, f"Game execution failed: {error_message}"
+                logger.error(f"Error running game in container {container_name}: {output_str}")
+                return False, f"Game execution failed: {output_str}"
             
             logger.info("Searching for game log file in container...")
             ls_command = "ls /app/output"
@@ -464,7 +465,11 @@ class DockerService:
             logger.info(f"Found log file: {log_filepath_in_container}")
 
             bits, stat = container.get_archive(log_filepath_in_container)
-            file_obj = io.BytesIO(b"".join(bits))
+            file_obj = io.BytesIO()
+            for chunk in bits:
+                file_obj.write(chunk)
+            file_obj.seek(0)
+
             with tarfile.open(fileobj=file_obj) as tar:
                 member = tar.getmembers()[0]
                 extracted_file = tar.extractfile(member)
@@ -474,16 +479,17 @@ class DockerService:
                 else:
                     return False, "Failed to extract log file from archive."
             
-            logger.info(f"Saving game log {game_data.get('gameId')} to database...")
+            game_uuid = game_data.get("gameId")
+            logger.info(f"Saving game log with UUID {game_uuid} to database...")
             with Session(engine) as session:
-                existing_log = session.get(GameLog, game_data.get("gameId"))
+                existing_log = session.exec(select(GameLog).where(GameLog.game_uuid == game_uuid)).first()
                 if existing_log:
-                    logger.warning(f"Game log with UUID {game_data.get('gameId')} already exists. Skipping.")
-                    return True, f"Game log {game_data.get('gameId')} already existed."
+                    logger.warning(f"Game log with UUID {game_uuid} already exists. Skipping.")
+                    return True, f"Game log {game_uuid} already existed."
                 
                 new_log = GameLog(
-                    id=game_data.get("gameId"),
-                    game_uuid=game_data.get("gameId"),
+                    id=uuid.UUID(game_uuid),
+                    game_uuid=game_uuid,
                     game_data=game_data
                 )
 
