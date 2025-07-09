@@ -364,7 +364,7 @@ async def delete_job(
 
 @router.post(
     "/async_run_user",
-    summary="Submit a list of users and print out the users and the associated files.",
+    summary="Queue a game with real users for a specified number of rounds.",
     response_model = Union[SimulationQueuedResponse, ErrorResponse],
     status_code=status.HTTP_200_OK,
     responses={
@@ -375,6 +375,7 @@ async def delete_job(
 )
 async def async_run_user_simulation(
     users_list: List[str] = Body(...),
+    num_rounds: int = Body(default=6),
     user: User = Depends(require_admin)
 ):
     """
@@ -413,6 +414,7 @@ async def async_run_user_simulation(
             "job_id": job_id,
             "username": user.username,
             "users_list": users_list,
+            "num_rounds": num_rounds,
             "type": SimulationMessageType.RUN_USER.value, # set the SimulationMessageType to RUN_USER
         }
     )

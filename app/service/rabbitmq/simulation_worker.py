@@ -128,7 +128,8 @@ class SimulationWorker(MQBaseWorker):
         print(f"Running simulation for job ID: {data['job_id']}")
         job_id = data['job_id']
         users_list = data['users_list']
-        logger.info(f"Worker {self.name} processing job {job_id} to run a game between users: {users_list}")
+        num_rounds = data.get('num_rounds', 6)
+        logger.info(f"Worker {self.name} processing job {job_id} to run {num_rounds} rounds between users: {users_list}")
 
         # Update the job db status to running --------------------------
         try:
@@ -220,11 +221,11 @@ class SimulationWorker(MQBaseWorker):
         # Start the game on the acquired container
         logger.info("Starting game on acquired container...")
         try:
-            exec_command = f"python main.py --port={port} --sim --players={len(users_list) + 1}"
+            exec_command = f"python main.py --port={port} --sim --players={len(users_list)} --sim-rounds={num_rounds}"
             container = self.docker_pool_manager.docker_service._get_container(game_server_name)
             if container:
                 container.exec_run(exec_command, detach=True)
-                logger.info(f"Game started on container {game_server_name}")
+                logger.info(f"Game started on container {game_server_name} for {num_rounds} rounds.")
             else:
                 raise Exception("Container not found after acquisition")
         except Exception as e:
