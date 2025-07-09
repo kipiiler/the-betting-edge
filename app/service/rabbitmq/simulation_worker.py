@@ -125,52 +125,60 @@ class SimulationWorker(MQBaseWorker):
             Handle scale docker message type
             Determine type of scaling based on current total container and target size.
         """
-        job_id = data['job_id']
-        target_size = data['target_size']
-
-        # Update job db to running ---------------------------------------
         try:
-            with Session(engine) as session:
-                job = session.exec(select(Job).where(Job.id == job_id)).first()
-                logger.info(f"Queried job: {job}")
-                if not job:
-                    logger.error(f"Job ID {job_id} not found in the database.")
-                    return
-            
-                job.status = JobStatus.RUNNING
-                session.add(job)
-                logger.info("Added job with updated status, about to commit...")
+            with self.docker_pool_manager._acquire_scaling_lock():
+                logger.info("Scaling lock acquried")
 
-                try: 
-                    session.commit()
-                    logger.info("Commit succceeded")
-                    session.refresh(job)
+                job_id = data['job_id']
+                target_size = data['target_size']
+
+                # Update job db to running ---------------------------------------
+                try:
+                    with Session(engine) as session:
+                        job = session.exec(select(Job).where(Job.id == job_id)).first()
+                        logger.info(f"Queried job: {job}")
+                        if not job:
+                            logger.error(f"Job ID {job_id} not found in the database.")
+                            return
+                    
+                        job.status = JobStatus.RUNNING
+                        session.add(job)
+                        logger.info("Added job with updated status, about to commit...")
+
+                        try: 
+                            session.commit()
+                            logger.info("Commit succceeded")
+                            session.refresh(job)
+                        except Exception as e:
+                            logger.error(f"❌ Commit failed: {e}")
+                            traceback.print_exc()
                 except Exception as e:
-                    logger.error(f"❌ Commit failed: {e}")
+                    logger.error(f"❌ Outer DB error: {e}")
                     traceback.print_exc()
+
+                # Get Pool information and determine scaling ----------------------------
+                pool_manager = self.docker_pool_manager
+                status = pool_manager.get_pool_status()
+                total_containers = status['total_containers']
+
+                if (total_containers == target_size):
+                    # No Scale
+                    logger.info("No scaling needed, pool already at target size")
+                    self._commit_scale_finished(job_id, "Pool already at target size")
+                    return
+                elif (target_size > total_containers):
+                    # Scale up
+                    logger.info(f"Scaling UP from {total_containers} → {target_size}")
+                    await self._scale_up_docker(data, total_containers)
+                    return
+                elif (target_size < total_containers):
+                    # Scale down
+                    logger.info(f"Scaling DOWN from {total_containers} → {target_size}")
+                    await self._scale_down_docker(data, total_containers)
         except Exception as e:
-            logger.error(f"❌ Outer DB error: {e}")
-            traceback.print_exc()
-
-        # Get Pool information and determine scaling ----------------------------
-        pool_manager = self.docker_pool_manager
-        status = pool_manager.get_pool_status()
-        total_containers = status['total_containers']
-
-        if (total_containers == target_size):
-            # No Scale
-            logger.info("No scaling needed, pool already at target size")
-            self._commit_scale_finished(job_id, "Pool already at target size")
-            return
-        elif (target_size > total_containers):
-            # Scale up
-            logger.info(f"Scaling UP from {total_containers} → {target_size}")
-            await self._scale_up_docker(data, total_containers)
-            return
-        elif (target_size < total_containers):
-            # Scale down
-            logger.info(f"Scaling DOWN from {total_containers} → {target_size}")
-            await self._scale_down_docker(data, total_containers)
+            logger.warning(f"Skipped scaling job: {e}")
+            self._commit_scale_failed(data["job_id"], str(e))
+        
     
     async def _scale_up_docker(self, data: dict, total_containers: int):
         """
@@ -178,35 +186,35 @@ class SimulationWorker(MQBaseWorker):
         """
         job_id = data['job_id']
         target_size = data['target_size']
+        job_retries = data['job_retries']
         logger.info(f"Starting scale-up: need {target_size - total_containers} new containers") 
 
         try:
             # Adding container up to target_size
             for _ in range(target_size - total_containers):
-                # Reattempt for failure
-                for attempt in range(settings.SCALE_DOCKER_MAX_RETRIES):
-                    added_container = self.docker_pool_manager._add_container_to_pool()
-                    if not added_container:
-                        logger.warning(f"Attempt {attempt + 1} failed to add container. Retrying...")
-                        await asyncio.sleep(4)
-                    else:
-                        logger.info("Container added successfully")
-                        break
-                else:
-                    raise Exception(f"Could not create a new container after {settings.SCALE_DOCKER_MAX_RETRIES} retries")
+                if not self.docker_pool_manager._add_container_to_pool():
+                    raise Exception("add_container_to_pool failed")
             
             logger.info("Scale-up finished, committing success")
             self._commit_scale_finished(job_id, "Scale up completed successfully.")
+            return
 
         except Exception as e:
-            curr_status = self.docker_pool_manager.get_pool_status()
-            curr_total_container = curr_status['total_containers']
-            error_message = f"""Failed to scale up container: {e}, current total number of container is  
-                            {curr_total_container} but target_size is {target_size}"""
-            logger.error(error_message)
-            self._commit_scale_failed(job_id, error_message)
-
-        return
+            logger.error(f"Scale-up error: {e}")
+        
+        curr_status = self.docker_pool_manager.get_pool_status()
+        curr_total_container = curr_status['total_containers']
+        if (curr_total_container < target_size):
+            # case where scaling down is not done yet 
+            # if already 3 retries, set job to failed
+            if job_retries >= settings.SCALE_DOCKER_MAX_RETRIES:
+                error_message = f"""Failed to scale up container: {e}, current total number of container is  
+                        {curr_total_container} but target_size is {target_size}"""
+                logger.error(error_message)
+                self._commit_scale_failed(job_id, error_message)
+            else:
+                # send back to the queue for retries
+                await self._requeue_scale_job(data)
 
     async def _scale_down_docker(self, data: dict, total_containers: int):
         """
@@ -264,7 +272,7 @@ class SimulationWorker(MQBaseWorker):
         elif (to_remove_count > 0):
             # case where scaling down is not done yet 
             # if already 3 retries, set job to failed
-            if job_retries > settings.SCALE_DOCKER_MAX_RETRIES:
+            if job_retries >= settings.SCALE_DOCKER_MAX_RETRIES:
                 curr_status = self.docker_pool_manager.get_pool_status()
                 curr_total_container = curr_status['total_containers']
                 failed_message = f"""Failed to scale down container after {settings.SCALE_DOCKER_MAX_RETRIES} tries, current total number of container is 
@@ -272,25 +280,38 @@ class SimulationWorker(MQBaseWorker):
                 self._commit_scale_failed(job_id, failed_message)
             else:
                 # send back to the queue for retries
-                # [TODO] might need to fix impl
-                try:
-                    logger.info(f"Requeueing scale-down (retry {job_retries+1})") 
-                    await asyncio.sleep(5)
-                    producer = MQProducer()
-                    await producer.send_message(
-                        "simulation_queue", {
-                            "job_id": data['job_id'],
-                            "username": data['username'],
-                            "target_size": data['target_size'],
-                            "job_retries": job_retries + 1,
-                            "type": SimulationMessageType.SCALE_DOCKER.value
-                        }
-                    )
-                    await producer.close()
-                    
-                except Exception as e:
-                    logger.error(f"Requeue scaling down failed: {e}")
-                    traceback.print_exc()
+                await self._requeue_scale_job(data)
+
+    async def _requeue_scale_job(self, data: dict) -> None:
+        try:
+            await asyncio.sleep(5)
+            data["job_retries"] = data.get("job_retries", 0) + 1
+
+            if not self.channel:
+                await self.connect()
+
+            message_body = json.dumps(data).encode()
+            assert self.channel is not None
+            exchange = await self.channel.get_exchange("")
+            await exchange.publish(
+                aio_pika.Message(
+                    body=message_body,
+                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT
+                ),
+                routing_key=self.queue_name
+            )
+
+            logger.info(
+                f"[SCALE] Re-queued job {data['job_id']} "
+                f"(retry {data['job_retries']})"
+            )
+
+        except Exception as e:
+            logger.error(f"[SCALE] Failed to re-queue job: {e}")
+            await self._commit_scale_failed(
+                data["job_id"],
+                "Scale operation failed and could not be re-queued"
+            )
 
     def _commit_scale_finished(self, job_id: int, message: str): 
         """
@@ -300,7 +321,7 @@ class SimulationWorker(MQBaseWorker):
             with Session(engine) as session:
                 job = session.exec(select(Job).where(Job.id == job_id)).first()
                 job.status = JobStatus.FINISHED
-                job.result_data = json.dumps({"message": message}) #[TODO] fix this prob
+                job.result_data = None
                 session.add(job)
                 session.commit()
                 session.refresh(job)
@@ -316,7 +337,8 @@ class SimulationWorker(MQBaseWorker):
             with Session(engine) as session:
                 job = session.exec(select(Job).where(Job.id == job_id)).first()
                 job.status = JobStatus.FAILED
-                job.result_data = json.dumps({"message": message}) #[TODO] fix this prob
+                job.result_data = None
+                job.error_message = message
                 session.add(job)
                 session.commit()
                 session.refresh(job)
@@ -332,6 +354,13 @@ class SimulationWorker(MQBaseWorker):
         """
 
         print(f"Running simulation for job ID: {data['job_id']}")
+        
+        # Block message during scaling
+        if self.docker_pool_manager.redis_client.exists(self.docker_pool_manager.SCALING_LOCK_KEY):
+            logger.info("Scaling in progress, requeueing simulation")
+            await self._requeue_message(data)
+            return
+        
         job_id = data['job_id']
         users_list = data['users_list']
 
@@ -577,6 +606,11 @@ class SimulationWorker(MQBaseWorker):
         Handle the run message type with Docker container pooling.
         """
         logger.info(f"Running simulation for job ID: {data['job_id']}")
+        # Block message during scaling
+        if self.docker_pool_manager.redis_client.exists(self.docker_pool_manager.SCALING_LOCK_KEY):
+            logger.info("Scaling in progress, requeueing simulation")
+            await self._requeue_message(data)
+            return
 
         # Extract and decode tarstream
         tar_encoded = data["tarstream"]
