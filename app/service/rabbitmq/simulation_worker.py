@@ -331,10 +331,10 @@ class SimulationWorker(MQBaseWorker):
                     # Get result of all the users
                     logger.info(f"Job {job_id}: Game completed. Retrieving log file from {game_server_name}...")
 
-                    success, message = self.save_log_from_completed_container(game_server_name)
+                    success, message = self.save_simulation_logs_from_container(game_server_name)
 
                     if success:
-                        logger.info(f"Job {job_id} successfully saved game log: {message}")
+                        logger.info(f"Job {job_id} successfully saved game logs: {message}")
                         await self._update_job_status(job_id, JobStatus.FINISHED, result_data=message)
                     else:
                         await self._update_job_failed(job_id, f"Failed to save game log: {message}")
@@ -367,9 +367,9 @@ class SimulationWorker(MQBaseWorker):
         
         logger.info(f"Simulation task {data['job_id']} completed.")
 
-    def save_log_from_completed_container(self, container_name: str) -> Tuple[bool, str]:
+    def save_simulation_logs_from_container(self, container_name: str) -> Tuple[bool, str]:
         """
-        Retrieves game log from an already completed container and saves it into the db.
+        Retrieves an aggregated simulation log file from a container and saves each game log into the db.
         """
         docker_service = self.docker_pool_manager.docker_service
         try:
@@ -383,7 +383,7 @@ class SimulationWorker(MQBaseWorker):
                 return False, f"Could not list files in /app/output: {stderr.decode()}"
             
             files = stdout.decode().splitlines()
-            log_filename = next((f for f in files if f.startswith("game_log_") and f.endswith(".json")), None)
+            log_filename = next((f for f in files if f.startswith("simulation_log_") and f.endswith(".json")), None)
             if not log_filename:
                 return False, "Game log file not found in container output."
             
@@ -401,24 +401,35 @@ class SimulationWorker(MQBaseWorker):
                 if not extracted_file:
                     return False, "Failed to extract log from tar."
                 
-                game_data = json.loads(extracted_file.read().decode('utf-8'))
+                list_of_games = json.loads(extracted_file.read().decode('utf-8'))
 
-            game_uuid = game_data.get("gameId")
-            if not game_uuid:
-                return False, "Log JSON missing gameId."
+                if not isinstance(list_of_games, list):
+                    return False, "Log file content is not a JSON array."
                 
-            with Session(engine) as session:
-                if session.get(GameLog, uuid.UUID(game_uuid)):
-                    return True, f"Game log {game_uuid} already existed."
+                saved_uuids = []
+                with Session(engine) as session:
+                    for game_data in list_of_games:
+                        game_uuid_str = game_data.get("gameId")
+                        if not game_uuid_str:
+                            logger.warning("Skipping a game log in array because it has no gameId.")
+                            continue
+
+                        game_uuid = uuid.UUID(game_uuid_str)
+
+                        if session.get(GameLog, game_uuid):
+                            logger.warning(f"Game log {game_uuid} already exists. Skipping.")
+                            continue
                 
-                new_log = GameLog(id=uuid.UUID(game_uuid), game_uuid=game_uuid, game_data=game_data)
-                session.add(new_log)
-                session.commit()
+                        new_log = GameLog(id=uuid.UUID(game_uuid), game_uuid=game_uuid, game_data=game_data)
+                        session.add(new_log)
+                        saved_uuids.append(game_uuid_str)
+
+                    session.commit()
             
-            return True, f"Game log {game_uuid} saved."
+            return True, f"Successfully saved {len(saved_uuids)} game logs."
         
         except Exception as e:
-            logger.error(f"Exception in save_log_from_completed_container: {e}")
+            logger.error(f"Exception in save_simulation_logs_from_container: {e}")
             return False, str(e)
         
     async def _update_job_status(self, job_id: str, status: JobStatus, result_data: str = None):
