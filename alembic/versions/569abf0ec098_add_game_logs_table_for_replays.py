@@ -1,7 +1,7 @@
 """Add game_logs table for replays
 
 Revision ID: 569abf0ec098
-Revises: aea902d1c3eb
+Revises: 2192cd698d21
 Create Date: 2025-07-03 02:37:10.524282
 
 """
@@ -13,7 +13,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = '569abf0ec098'
-down_revision: Union[str, None] = 'aea902d1c3eb'
+down_revision: Union[str, None] = '2192cd698d21'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

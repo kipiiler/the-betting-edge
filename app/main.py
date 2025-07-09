@@ -13,8 +13,8 @@ from dotenv import load_dotenv
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    create_db_and_tables()
-    print("Database created")
+    # create_db_and_tables()  # Commented out - using alembic migrations instead
+    print("Application starting")
 
     # supabase 
     load_dotenv()
