@@ -289,6 +289,45 @@ class DockerService:
         except Exception as e:
             logger.error(f"Failed to get log file content: {str(e)}")
             return f"Error reading log file: {str(e)}"
+    
+    def find_and_read_id_log_from_client(self, container_name: str) -> str:
+        """Find and read a game log file, with fallback to search if exact name fails."""
+        container = self._get_container(container_name)
+        if not container:
+            return f"Container {container_name} not found"
+        
+        # First try the exact filename
+        log_path = f"/app/output/gameid.log"
+        try:
+            exit_code, output = container.exec_run(f"cat {log_path}")
+            if exit_code == 0:
+                return output.decode("utf-8")
+
+        except Exception as e:
+            logger.error(f"Failed to find and read game log: {str(e)}")
+            return f"Error finding game log: {str(e)}"
+
+    def extract_player_id_from_log(self, container_name: str) -> Optional[int]:
+        """Extract numeric player ID from gameid.log file."""
+        log_content = self.find_and_read_id_log_from_client(container_name)
+        
+        if "Container" in log_content and "not found" in log_content:
+            return None
+        if "Error" in log_content:
+            return None
+            
+        try:
+            # Extract numeric ID from "Player connected: XXXXX" format
+            if "Player connected:" in log_content:
+                # Split by "Player connected:" and get the number part
+                parts = log_content.strip().split("Player connected:")
+                if len(parts) > 1:
+                    player_id_str = parts[1].strip()
+                    return int(player_id_str)
+            return None
+        except (ValueError, IndexError) as e:
+            logger.error(f"Failed to extract player ID from log content '{log_content}': {str(e)}")
+            return None
         
     def check_game_container_status(self, port: int, sim=False) -> GameStatus:
         """Check the status of a game container."""

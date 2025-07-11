@@ -331,11 +331,30 @@ class SimulationWorker(MQBaseWorker):
                     # Get result of all the users
                     logger.info(f"Job {job_id}: Game completed. Retrieving log file from {game_server_name}...")
 
-                    success, message = self.save_simulation_logs_from_container(game_server_name, job_id, users_list)
+                    success, message = self.save_simulation_logs_from_container(game_server_name, port, job_id, users_list)
 
                     if success:
                         logger.info(f"Job {job_id} successfully saved game logs: {message}")
-                        await self._update_job_status(job_id, JobStatus.FINISHED, result_data=message)
+                        
+                        # Collect scores from all player containers
+                        player_scores = {}
+                        docker_service = self.docker_pool_manager.docker_service
+                        
+                        for username in users_list:
+                            user_bot_container_name = f"client_container_{port}_{username}"
+                            try:
+                                score = docker_service.get_client_score(user_bot_container_name)
+                                player_scores[username] = score
+                                logger.info(f"Score for {username}: {score}")
+                            except Exception as e:
+                                logger.warning(f"Failed to get score for {username}: {e}")
+                                player_scores[username] = 0
+                        
+                        # Convert to JSON string for storage
+                        result_data = json.dumps(player_scores)
+                        logger.info(f"Final player scores: {player_scores}")
+                        
+                        await self._update_job_status(job_id, JobStatus.FINISHED, result_data=result_data)
                     else:
                         await self._update_job_failed(job_id, f"Failed to save game log: {message}")
                     
@@ -367,72 +386,102 @@ class SimulationWorker(MQBaseWorker):
         
         logger.info(f"Simulation task {data['job_id']} completed.")
 
-    def save_simulation_logs_from_container(self, container_name: str, job_id: str, users_list: list) -> Tuple[bool, str]:
+    def save_simulation_logs_from_container(self, container_name: str, port: int, job_id: str, users_list: list) -> Tuple[bool, str]:
         """
         Retrieves an aggregated simulation log file from a container and saves each game log into the db.
         """
         docker_service = self.docker_pool_manager.docker_service
+        
+        # Create username to player ID mapping using actual connection logs
+        username_to_player_id = {}
+        for username in users_list:
+            user_bot_container_name = f"client_container_{port}_{username}"
+            player_id = docker_service.extract_player_id_from_log(user_bot_container_name)
+            if player_id is not None:
+                username_to_player_id[username] = player_id
+                logger.info(f"Player ID: {username} -> {player_id}")
+            else:
+                logger.warning(f"Failed to extract player ID for {username}")
+        
         try:
             container = docker_service._get_container(container_name)
             if not container:
                 return False, f"Container '{container_name}' not found."
             
             ls_command = "ls /app/output"
-            exit_code, (stdout, stderr) = container.exec_run(cmd=ls_command)
+            exit_code, output = container.exec_run(cmd=ls_command)
             if exit_code != 0:
-                return False, f"Could not list files in /app/output: {stderr.decode()}"
+                return False, f"Could not list files in /app/output: {output.decode()}"
             
-            files = stdout.decode().splitlines()
-            log_filename = next((f for f in files if f.startswith("simulation_log_") and f.endswith(".json")), None)
-            if not log_filename:
-                return False, "Game log file not found in container output."
+            files = output.decode().splitlines()
+            game_log_files = [f for f in files if f.startswith("game_log_") and f.endswith(".json")]
             
-            log_filepath = f"/app/output/{log_filename}"
-            bits, stat = container.get_archive(log_filepath)
+            if not game_log_files:
+                return False, "No game log files found in container output."
+            
+            # Read all game log files and create a mapping
+            games_map = {}
+            
+            for log_filename in game_log_files:
+                try:
+                    # Extract game number from filename (e.g., game_log_1_uuid.json -> 1)
+                    game_num = int(log_filename.split("_")[2])
+                    
+                    log_filepath = f"/app/output/{log_filename}"
+                    bits, stat = container.get_archive(log_filepath)
 
-            file_obj = io.BytesIO()
-            for chunk in bits:
-                file_obj.write(chunk)
-            file_obj.seek(0)
+                    file_obj = io.BytesIO()
+                    for chunk in bits:
+                        file_obj.write(chunk)
+                    file_obj.seek(0)
 
-            with tarfile.open(fileobj=file_obj) as tar:
-                member = tar.getmembers()[0]
-                extracted_file = tar.extractfile(member)
-                if not extracted_file:
-                    return False, "Failed to extract log from tar."
-                
-                list_of_games = json.loads(extracted_file.read().decode('utf-8'))
-
-                if not isinstance(list_of_games, list):
-                    return False, "Log file content is not a JSON array."
-                
-                saved_uuids = []
-                with Session(engine) as session:
-                    for game_data in list_of_games:
-                        game_uuid_str = game_data.get("gameId")
-                        if not game_uuid_str:
-                            logger.warning("Skipping a game log in array because it has no gameId.")
+                    with tarfile.open(fileobj=file_obj) as tar:
+                        member = tar.getmembers()[0]
+                        extracted_file = tar.extractfile(member)
+                        if not extracted_file:
+                            logger.warning(f"Failed to extract {log_filename}")
                             continue
-
-                        player_ids_in_order = sorted([int(p_id) for p_id in game_data.get("playerHands", {}).keys()])
-                        username_mapping = {}
-                        if len(player_ids_in_order) == len(users_list):
-                            username_mapping = dict(zip(users_list, player_ids_in_order))
-                        else:
-                            logger.error(f"Mismatch between user list ({len(users_list)}) and players in log ({len(player_ids_in_order)}). Cannot create mapping.")
                         
-                        game_data["usernameMapping"] = username_mapping
-                        game_uuid_obj = uuid.UUID(game_uuid_str)
+                        game_data = json.loads(extracted_file.read().decode('utf-8'))
+                        games_map[game_num] = game_data
+                        
+                except (ValueError, IndexError, KeyError) as e:
+                    logger.warning(f"Failed to process {log_filename}: {e}")
+                    continue
+            
+            if not games_map:
+                return False, "No valid game data found in log files."
+            
+            logger.info(f"Successfully read {len(games_map)} games: {sorted(games_map.keys())}")
+            
+            # Convert the games_map to a list for processing (maintain existing logic)
+            list_of_games = [games_map[i] for i in sorted(games_map.keys())]
+            
+            saved_uuids = []
+            with Session(engine) as session:
+                for game_data in list_of_games:
+                    game_uuid_str = game_data.get("gameId")
+                    if not game_uuid_str:
+                        logger.warning("Skipping a game log in array because it has no gameId.")
+                        continue
 
-                        if session.get(GameLog, game_uuid_obj):
-                            logger.warning(f"Game log {game_uuid_str} already exists. Skipping.")
-                            continue
-                
-                        new_log = GameLog(id=game_uuid_obj, game_uuid=game_uuid_str, game_data=game_data, job_id=job_id)
-                        session.add(new_log)
-                        saved_uuids.append(game_uuid_str)
+                    # Use the direct username to player ID mapping from connection logs
+                    # Create reverse mapping (player_id -> username) for the game data
+                    player_id_to_username = {str(player_id): username for username, player_id in username_to_player_id.items()}
+                    
+                    game_data["usernameMapping"] = username_to_player_id
+                    game_data["playerIdToUsername"] = player_id_to_username
+                    game_uuid_obj = uuid.UUID(game_uuid_str)
 
-                    session.commit()
+                    if session.get(GameLog, game_uuid_obj):
+                        logger.warning(f"Game log {game_uuid_str} already exists. Skipping.")
+                        continue
+            
+                    new_log = GameLog(id=game_uuid_obj, game_uuid=game_uuid_str, game_data=game_data, job_id=job_id)
+                    session.add(new_log)
+                    saved_uuids.append(game_uuid_str)
+
+                session.commit()
             
             return True, f"Successfully saved {len(saved_uuids)} game logs."
         
