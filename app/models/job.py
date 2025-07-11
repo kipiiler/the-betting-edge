@@ -1,13 +1,14 @@
 from datetime import datetime
 from enum import Enum as PyEnum
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, List
 
 from sqlmodel import Column, DateTime, Relationship, SQLModel, Field
 from sqlalchemy.sql import func
 from sqlalchemy import Enum
 
 if TYPE_CHECKING:
-    from app.models.user import User 
+    from app.models.user import User
+    from app.models.game import GameLog
 
 class JobStatus(str, PyEnum):
     """
@@ -35,3 +36,4 @@ class Job(SQLModel, table=True):
     result_data: Optional[str] = Field(default=None)
 
     user: Optional["User"] = Relationship(back_populates="jobs")
+    game_logs: List["GameLog"] = Relationship(back_populates="job")

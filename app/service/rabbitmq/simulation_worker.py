@@ -331,7 +331,7 @@ class SimulationWorker(MQBaseWorker):
                     # Get result of all the users
                     logger.info(f"Job {job_id}: Game completed. Retrieving log file from {game_server_name}...")
 
-                    success, message = self.save_simulation_logs_from_container(game_server_name)
+                    success, message = self.save_simulation_logs_from_container(game_server_name, job_id, users_list)
 
                     if success:
                         logger.info(f"Job {job_id} successfully saved game logs: {message}")
@@ -367,7 +367,7 @@ class SimulationWorker(MQBaseWorker):
         
         logger.info(f"Simulation task {data['job_id']} completed.")
 
-    def save_simulation_logs_from_container(self, container_name: str) -> Tuple[bool, str]:
+    def save_simulation_logs_from_container(self, container_name: str, job_id: str, users_list: list) -> Tuple[bool, str]:
         """
         Retrieves an aggregated simulation log file from a container and saves each game log into the db.
         """
@@ -414,13 +414,21 @@ class SimulationWorker(MQBaseWorker):
                             logger.warning("Skipping a game log in array because it has no gameId.")
                             continue
 
-                        game_uuid = uuid.UUID(game_uuid_str)
+                        player_ids_in_order = sorted([int(p_id) for p_id in game_data.get("playerHands", {}).keys()])
+                        username_mapping = {}
+                        if len(player_ids_in_order) == len(users_list):
+                            username_mapping = dict(zip(users_list, player_ids_in_order))
+                        else:
+                            logger.error(f"Mismatch between user list ({len(users_list)}) and players in log ({len(player_ids_in_order)}). Cannot create mapping.")
+                        
+                        game_data["usernameMapping"] = username_mapping
+                        game_uuid_obj = uuid.UUID(game_uuid_str)
 
-                        if session.get(GameLog, game_uuid):
-                            logger.warning(f"Game log {game_uuid} already exists. Skipping.")
+                        if session.get(GameLog, game_uuid_obj):
+                            logger.warning(f"Game log {game_uuid_str} already exists. Skipping.")
                             continue
                 
-                        new_log = GameLog(id=uuid.UUID(game_uuid), game_uuid=game_uuid, game_data=game_data)
+                        new_log = GameLog(id=game_uuid_obj, game_uuid=game_uuid_str, game_data=game_data, job_id=job_id)
                         session.add(new_log)
                         saved_uuids.append(game_uuid_str)
 
