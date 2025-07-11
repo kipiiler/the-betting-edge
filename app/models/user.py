@@ -51,3 +51,4 @@ class UserMetadata(BaseModel):
     discord_username: Optional[str] = None
     about: Optional[str] = None
     admin: bool = False
+    is_verified: bool = False

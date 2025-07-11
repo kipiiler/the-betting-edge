@@ -8,6 +8,7 @@ from app.api.routes.game import router as game_router
 from app.api.routes.leaderboard import router as leaderboard_router
 from app.api.routes.submission import router as submission_router
 from app.api.routes.profile import router as profile_router
+from app.api.routes.admin import router as admin_router
 
 api_router = APIRouter()
 api_router.include_router(utils_router)
@@ -18,3 +19,4 @@ api_router.include_router(game_router)
 api_router.include_router(leaderboard_router)
 api_router.include_router(submission_router)
 api_router.include_router(profile_router)
+api_router.include_router(admin_router)
