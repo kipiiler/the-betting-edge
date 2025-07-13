@@ -6,9 +6,14 @@ import docker
 import logging
 from docker.models.containers import Container
 from docker.errors import ImageNotFound, NotFound, APIError
+import tarfile
+import json
+import uuid
+from sqlmodel import Session, select
+from app.service.db.postgres import engine
 
 from app.config.setting import settings
-from app.models.game import GameStatus
+from app.models.game import GameStatus, GameLog
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +289,45 @@ class DockerService:
         except Exception as e:
             logger.error(f"Failed to get log file content: {str(e)}")
             return f"Error reading log file: {str(e)}"
+    
+    def find_and_read_id_log_from_client(self, container_name: str) -> str:
+        """Find and read a game log file, with fallback to search if exact name fails."""
+        container = self._get_container(container_name)
+        if not container:
+            return f"Container {container_name} not found"
+        
+        # First try the exact filename
+        log_path = f"/app/output/gameid.log"
+        try:
+            exit_code, output = container.exec_run(f"cat {log_path}")
+            if exit_code == 0:
+                return output.decode("utf-8")
+
+        except Exception as e:
+            logger.error(f"Failed to find and read game log: {str(e)}")
+            return f"Error finding game log: {str(e)}"
+
+    def extract_player_id_from_log(self, container_name: str) -> Optional[int]:
+        """Extract numeric player ID from gameid.log file."""
+        log_content = self.find_and_read_id_log_from_client(container_name)
+        
+        if "Container" in log_content and "not found" in log_content:
+            return None
+        if "Error" in log_content:
+            return None
+            
+        try:
+            # Extract numeric ID from "Player connected: XXXXX" format
+            if "Player connected:" in log_content:
+                # Split by "Player connected:" and get the number part
+                parts = log_content.strip().split("Player connected:")
+                if len(parts) > 1:
+                    player_id_str = parts[1].strip()
+                    return int(player_id_str)
+            return None
+        except (ValueError, IndexError) as e:
+            logger.error(f"Failed to extract player ID from log content '{log_content}': {str(e)}")
+            return None
         
     def check_game_container_status(self, port: int, sim=False) -> GameStatus:
         """Check the status of a game container."""
@@ -426,3 +470,74 @@ class DockerService:
         except Exception as e:
             logger.error(f"Failed to execute malform file check in container '{container_name}': {str(e)}")
             return f"Error: {str(e)}"
+        
+    def run_game_and_save_log(self, container_name: str, num_players: int) -> Tuple[bool, str]:
+        """Runs a poker game in a specified container, retrieves the log, and saves it to the db"""
+        container = self._get_container(container_name)
+        if not container:
+            return False, f"Container '{container_name}' not found."
+        
+        try:
+            logger.info(f"Executing game in container {container_name} for {num_players} players...")
+            game_command = f"python main.py --players {num_players} --sim"
+            exit_code, output = container.exec_run(cmd=game_command)
+            output_str = output.decode('utf-8')
+
+            if exit_code != 0:
+                logger.error(f"Error running game in container {container_name}: {output_str}")
+                return False, f"Game execution failed: {output_str}"
+            
+            logger.info("Searching for game log file in container...")
+            ls_command = "ls /app/output"
+            exit_code, (stdout, stderr) = container.exec_run(cmd=ls_command)
+            if exit_code != 0:
+                return False, "Could not list files in /app/output"
+            
+            files = stdout.decode('utf-8').splitlines()
+            log_filename = next((f for f in files if f.startswith("game_log_") and f.endswith(".json")), None)
+
+            if not log_filename:
+                logger.error("Game log file not found in container output.")
+                return False, "Game log file not found in container output."
+            
+            log_filepath_in_container = f"/app/output/{log_filename}"
+            logger.info(f"Found log file: {log_filepath_in_container}")
+
+            bits, stat = container.get_archive(log_filepath_in_container)
+            file_obj = io.BytesIO()
+            for chunk in bits:
+                file_obj.write(chunk)
+            file_obj.seek(0)
+
+            with tarfile.open(fileobj=file_obj) as tar:
+                member = tar.getmembers()[0]
+                extracted_file = tar.extractfile(member)
+                if extracted_file:
+                    file_content = extracted_file.read().decode('utf-8')
+                    game_data = json.loads(file_content)
+                else:
+                    return False, "Failed to extract log file from archive."
+            
+            game_uuid = game_data.get("gameId")
+            logger.info(f"Saving game log with UUID {game_uuid} to database...")
+            with Session(engine) as session:
+                existing_log = session.exec(select(GameLog).where(GameLog.game_uuid == game_uuid)).first()
+                if existing_log:
+                    logger.warning(f"Game log with UUID {game_uuid} already exists. Skipping.")
+                    return True, f"Game log {game_uuid} already existed."
+                
+                new_log = GameLog(
+                    id=uuid.UUID(game_uuid),
+                    game_uuid=game_uuid,
+                    game_data=game_data
+                )
+
+                session.add(new_log)
+                session.commit()
+                logger.info(f"Successfully saved game log {new_log.game_uuid} to database.")
+
+            return True, f"Game log {new_log.game_uuid} saved."
+        
+        except Exception as e:
+            logger.error(f"An exception occurred in run_game_and_save_log: {e}", exc_info=True)
+            return False, str(e)

@@ -9,10 +9,11 @@ import logging
 import traceback
 import os
 import aio_pika
+import tarfile
 
 from sqlmodel import Session
 from app.config.setting import settings
-from app.models.game import GameStatus
+from app.models.game import GameStatus, GameLog
 from app.models.job import Job, JobStatus
 from app.models.rabbit_message import SimulationMessageType
 from app.models.submission import Submission
@@ -22,6 +23,7 @@ from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.base_worker import MQBaseWorker
 from app.service.db.supabase import SupabaseBucketService
 from sqlmodel import select
+from typing import Tuple
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
@@ -126,6 +128,8 @@ class SimulationWorker(MQBaseWorker):
         print(f"Running simulation for job ID: {data['job_id']}")
         job_id = data['job_id']
         users_list = data['users_list']
+        num_rounds = data.get('num_rounds', 6)
+        logger.info(f"Worker {self.name} processing job {job_id} to run {num_rounds} rounds between users: {users_list}")
 
         # Update the job db status to running --------------------------
         try:
@@ -217,11 +221,11 @@ class SimulationWorker(MQBaseWorker):
         # Start the game on the acquired container
         logger.info("Starting game on acquired container...")
         try:
-            exec_command = f"python main.py --port={port} --sim --players={len(users_list) + 1}"
+            exec_command = f"python main.py --port={port} --sim --players={len(users_list)} --sim-rounds={num_rounds}"
             container = self.docker_pool_manager.docker_service._get_container(game_server_name)
             if container:
                 container.exec_run(exec_command, detach=True)
-                logger.info(f"Game started on container {game_server_name}")
+                logger.info(f"Game started on container {game_server_name} for {num_rounds} rounds.")
             else:
                 raise Exception("Container not found after acquisition")
         except Exception as e:
@@ -325,28 +329,46 @@ class SimulationWorker(MQBaseWorker):
                 
                 if stat == GameStatus.COMPLETED:
                     # Get result of all the users
-                    for user_bot_container_name, username in container_to_user.items():
-                        score = self.docker_pool_manager.docker_service.get_client_score(user_bot_container_name)
-                        users_result[username] = score
+                    logger.info(f"Job {job_id}: Game completed. Retrieving log file from {game_server_name}...")
 
-                    with Session(engine) as session:
-                        logger.info("Game completed successfully.")
-                        job.status = JobStatus.FINISHED
-                        # Store result_data in user -> result mapping format
-                        job.result_data = json.dumps(users_result)
-                        session.add(job)
-                        session.commit()
-                        session.refresh(job)
+                    success, message = self.save_simulation_logs_from_container(game_server_name, port, job_id, users_list)
+
+                    if success:
+                        logger.info(f"Job {job_id} successfully saved game logs: {message}")
+                        
+                        # Collect scores from all player containers
+                        player_scores = {}
+                        docker_service = self.docker_pool_manager.docker_service
+                        
+                        for username in users_list:
+                            user_bot_container_name = f"client_container_{port}_{username}"
+                            try:
+                                score = docker_service.get_client_score(user_bot_container_name)
+                                player_scores[username] = score
+                                logger.info(f"Score for {username}: {score}")
+                            except Exception as e:
+                                logger.warning(f"Failed to get score for {username}: {e}")
+                                player_scores[username] = 0
+                        
+                        # Convert to JSON string for storage
+                        result_data = json.dumps(player_scores)
+                        logger.info(f"Final player scores: {player_scores}")
+                        
+                        await self._update_job_status(job_id, JobStatus.FINISHED, result_data=result_data)
+                    else:
+                        await self._update_job_failed(job_id, f"Failed to save game log: {message}")
+                    
                     game_completed = True
                     break
                 elif stat == GameStatus.NON_EXISTENT:
                     raise Exception("Game server status check failed")
-                    
+                
                 await asyncio.sleep(5)  # Check every 5 seconds instead of 1
                 
             except Exception as e:
                 logger.error(f"Error during game execution: {e}")
                 await self._update_job_failed(job_id, str(e))
+                game_completed = False
                 error = True
                 break
 
@@ -363,6 +385,125 @@ class SimulationWorker(MQBaseWorker):
         logger.info(f"Released container on port {port} back to pool")
         
         logger.info(f"Simulation task {data['job_id']} completed.")
+
+    def save_simulation_logs_from_container(self, container_name: str, port: int, job_id: str, users_list: list) -> Tuple[bool, str]:
+        """
+        Retrieves an aggregated simulation log file from a container and saves each game log into the db.
+        """
+        docker_service = self.docker_pool_manager.docker_service
+        
+        # Create username to player ID mapping using actual connection logs
+        username_to_player_id = {}
+        for username in users_list:
+            user_bot_container_name = f"client_container_{port}_{username}"
+            player_id = docker_service.extract_player_id_from_log(user_bot_container_name)
+            if player_id is not None:
+                username_to_player_id[username] = player_id
+                logger.info(f"Player ID: {username} -> {player_id}")
+            else:
+                logger.warning(f"Failed to extract player ID for {username}")
+        
+        try:
+            container = docker_service._get_container(container_name)
+            if not container:
+                return False, f"Container '{container_name}' not found."
+            
+            ls_command = "ls /app/output"
+            exit_code, output = container.exec_run(cmd=ls_command)
+            if exit_code != 0:
+                return False, f"Could not list files in /app/output: {output.decode()}"
+            
+            files = output.decode().splitlines()
+            game_log_files = [f for f in files if f.startswith("game_log_") and f.endswith(".json")]
+            
+            if not game_log_files:
+                return False, "No game log files found in container output."
+            
+            # Read all game log files and create a mapping
+            games_map = {}
+            
+            for log_filename in game_log_files:
+                try:
+                    # Extract game number from filename (e.g., game_log_1_uuid.json -> 1)
+                    game_num = int(log_filename.split("_")[2])
+                    
+                    log_filepath = f"/app/output/{log_filename}"
+                    bits, stat = container.get_archive(log_filepath)
+
+                    file_obj = io.BytesIO()
+                    for chunk in bits:
+                        file_obj.write(chunk)
+                    file_obj.seek(0)
+
+                    with tarfile.open(fileobj=file_obj) as tar:
+                        member = tar.getmembers()[0]
+                        extracted_file = tar.extractfile(member)
+                        if not extracted_file:
+                            logger.warning(f"Failed to extract {log_filename}")
+                            continue
+                        
+                        game_data = json.loads(extracted_file.read().decode('utf-8'))
+                        games_map[game_num] = game_data
+                        
+                except (ValueError, IndexError, KeyError) as e:
+                    logger.warning(f"Failed to process {log_filename}: {e}")
+                    continue
+            
+            if not games_map:
+                return False, "No valid game data found in log files."
+            
+            logger.info(f"Successfully read {len(games_map)} games: {sorted(games_map.keys())}")
+            
+            # Convert the games_map to a list for processing (maintain existing logic)
+            list_of_games = [games_map[i] for i in sorted(games_map.keys())]
+            
+            saved_uuids = []
+            with Session(engine) as session:
+                for game_data in list_of_games:
+                    game_uuid_str = game_data.get("gameId")
+                    if not game_uuid_str:
+                        logger.warning("Skipping a game log in array because it has no gameId.")
+                        continue
+
+                    # Use the direct username to player ID mapping from connection logs
+                    # Create reverse mapping (player_id -> username) for the game data
+                    player_id_to_username = {str(player_id): username for username, player_id in username_to_player_id.items()}
+                    
+                    game_data["usernameMapping"] = username_to_player_id
+                    game_data["playerIdToUsername"] = player_id_to_username
+                    game_uuid_obj = uuid.UUID(game_uuid_str)
+
+                    if session.get(GameLog, game_uuid_obj):
+                        logger.warning(f"Game log {game_uuid_str} already exists. Skipping.")
+                        continue
+            
+                    new_log = GameLog(id=game_uuid_obj, game_uuid=game_uuid_str, game_data=game_data, job_id=job_id)
+                    session.add(new_log)
+                    saved_uuids.append(game_uuid_str)
+
+                session.commit()
+            
+            return True, f"Successfully saved {len(saved_uuids)} game logs."
+        
+        except Exception as e:
+            logger.error(f"Exception in save_simulation_logs_from_container: {e}")
+            return False, str(e)
+        
+    async def _update_job_status(self, job_id: str, status: JobStatus, result_data: str = None):
+        """
+        Helper for updating job status.
+        """
+        try:
+            with Session(engine) as session:
+                job = session.get(Job, job_id)
+                if job:
+                    job.status = status
+                    if result_data:
+                        job.result_data = result_data
+                    session.add(job)
+                    session.commit()
+        except Exception as e:
+            logger.error(f"Failed to update job status for {job_id}: {e}")
 
     async def _handle_run(self, data: dict):
         """
