@@ -23,3 +23,11 @@ def get_job_count(user: User = Depends(require_admin), session: Session = Depend
 @router.get("/submission-count")
 def get_submission_count(user: User = Depends(require_admin), session: Session = Depends(get_session)):
     return {"submission_count": session.exec(select(func.count()).select_from(Submission)).one()}
+
+@router.get("/users")
+def get_users(user: User = Depends(require_admin), session: Session = Depends(get_session)):
+    return session.exec(select(User)).all()
+
+@router.get("/jobs")
+def get_jobs(user: User = Depends(require_admin), session: Session = Depends(get_session)):
+    return session.exec(select(Job)).all()
