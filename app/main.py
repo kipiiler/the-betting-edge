@@ -11,6 +11,19 @@ from app.service.docker.startup import initialize_docker_pool, shutdown_docker_p
 from dotenv import load_dotenv
 
 
+def format_username_for_container(username: str) -> str:
+    """
+    Format username for use in container names by replacing spaces with 'gspaceg'
+    
+    Args:
+        username (str): The original username
+        
+    Returns:
+        str: The formatted username safe for container names
+    """
+    return username.replace(" ", "gspaceg")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # create_db_and_tables()  # Commented out - using alembic migrations instead
