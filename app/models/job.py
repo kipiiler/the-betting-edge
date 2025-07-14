@@ -24,6 +24,7 @@ class Job(SQLModel, table=True):
     """
     id: str = Field(default=None, primary_key=True)
     username: str = Field(foreign_key="user.username", index=True)
+    tag: Optional[str] = Field(default=None)
     status: JobStatus = Field(
         sa_column=Column(Enum(JobStatus), default=JobStatus.PENDING, nullable=False)
     )
