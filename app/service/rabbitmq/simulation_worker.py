@@ -478,7 +478,8 @@ class SimulationWorker(MQBaseWorker):
         try:
             # Setup the container and run the file
             for username in users_list:
-                user_bot_container_name = f"client_container_{port}_{username}"
+                formatted_username = self.docker_pool_manager.docker_service.format_username(username)
+                user_bot_container_name = f"client_container_{port}_{formatted_username}"
                 logger.info(f"Starting user container: {user_bot_container_name}")
                 # Store the container name
                 containers.append(user_bot_container_name)
@@ -578,7 +579,8 @@ class SimulationWorker(MQBaseWorker):
                         docker_service = self.docker_pool_manager.docker_service
                         
                         for username in users_list:
-                            user_bot_container_name = f"client_container_{port}_{username}"
+                            formatted_username = self.docker_pool_manager.docker_service.format_username(username)
+                            user_bot_container_name = f"client_container_{port}_{formatted_username}"
                             try:
                                 score = docker_service.get_client_score(user_bot_container_name)
                                 player_scores[username] = score
@@ -632,7 +634,8 @@ class SimulationWorker(MQBaseWorker):
         # Create username to player ID mapping using actual connection logs
         username_to_player_id = {}
         for username in users_list:
-            user_bot_container_name = f"client_container_{port}_{username}"
+            formatted_username = self.docker_pool_manager.docker_service.format_username(username)
+            user_bot_container_name = f"client_container_{port}_{formatted_username}"
             player_id = docker_service.extract_player_id_from_log(user_bot_container_name)
             if player_id is not None:
                 username_to_player_id[username] = player_id
@@ -791,7 +794,8 @@ class SimulationWorker(MQBaseWorker):
 
         # Verify content first with a test container - FAST FAIL before any resource allocation
         logger.info("Creating test container for file verification...")
-        test_container_name = f"verify_test_{job_id}_{username}"
+        formatted_username = self.docker_pool_manager.docker_service.format_username(username)
+        test_container_name = f"verify_test_{job_id}_{formatted_username}"
         try:
             test_container = self.docker_pool_manager.docker_service.client.containers.run(
                 image=settings.RUNNER_IMAGE,
@@ -860,8 +864,9 @@ class SimulationWorker(MQBaseWorker):
         # Start bot containers
         containers = []
         try:
+            formatted_username = self.docker_pool_manager.docker_service.format_username(username)
             for i in range(settings.BOT_NUMBER_PER_GAME_SIMULATION):
-                bot_container_name = f"client_container_{port}_{username}_bot{i}"
+                bot_container_name = f"client_container_{port}_{formatted_username}_bot{i}"
                 containers.append(bot_container_name)
                 self.docker_pool_manager.docker_service.start_client_container(
                     game_server_name, port, f"{username}_bot{i}", sim=True
@@ -874,7 +879,7 @@ class SimulationWorker(MQBaseWorker):
             return
 
         # Start user container
-        user_bot_container_name = f"client_container_{port}_{username}"
+        user_bot_container_name = f"client_container_{port}_{formatted_username}"
         try:
             user_container = self.docker_pool_manager.docker_service.client.containers.run(
                 image=settings.RUNNER_IMAGE,

@@ -44,6 +44,10 @@ class DockerService:
         # Initialize environment
         self._setup_environment()
 
+    def format_username(self, username: str) -> str:
+        """Format username by replacing spaces with 'gspaceg' for use in container names."""
+        return username.replace(" ", "gspaceg")
+
     def _setup_environment(self) -> None:
         """Initialize Docker environment with required network and images."""
         try:
@@ -196,7 +200,8 @@ class DockerService:
 
     def start_client_container(self, host: str, server_port: int, id: str, sim: bool = False) -> bool:
         """Start a client container connected to a game server."""
-        client_container_name = f"client_container_{server_port}_{id}"
+        formatted_id = self.format_username(id)
+        client_container_name = f"client_container_{server_port}_{formatted_id}"
         try:
             container = self._start_container(
                 settings.RUNNER_IMAGE,
