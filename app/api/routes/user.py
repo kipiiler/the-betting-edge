@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
-from sqlmodel import Session, select
+from sqlmodel import Session, select, func
 from pydantic import BaseModel
 from typing import Annotated, Optional
 
@@ -29,6 +29,15 @@ class UserSearchResponse(BaseModel):
     github: Optional[str] = None
     discord_username: Optional[str] = None
     about: Optional[str] = None
+
+class PaginatedUsersResponse(BaseModel):
+    message: str
+    users: list[UserSearchResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    status_code: int
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Router
@@ -93,14 +102,46 @@ def update_user_info(
         "message": "User information updated successfully"
     }
 
-@router.get("/all", response_model=list[UserInfoResponse])
-def get_all_users(_: Annotated[User, Depends(require_admin)]):
+@router.get("/all", response_model=PaginatedUsersResponse)
+def get_all_users(
+    _: Annotated[User, Depends(require_user)],
+    page: Annotated[int, Query(description="Page number (1-based)", ge=1)] = 1,
+    page_size: Annotated[int, Query(description="Number of users per page", ge=1, le=100)] = 25
+):
+    """Get all users with pagination. Default page size is 25."""
     with Session(engine) as db:
-        users = db.exec(select(User)).all()
+        # Get total count
+        total_count = db.exec(select(func.count(User.username))).first()
+        
+        # Calculate offset
+        offset = (page - 1) * page_size
+        
+        # Get paginated users
+        users = db.exec(
+            select(User)
+            .offset(offset)
+            .limit(page_size)
+        ).all()
+        
+        # Calculate total pages
+        total_pages = (total_count + page_size - 1) // page_size
+        
+        user_list = [
+            {
+                "username": user.username,
+                "name": user.name,
+                "github": user.github,
+                "discord_username": user.discord_username,
+                "about": user.about
+            } for user in users
+        ]
 
-    return [
-        {
-            "username": user.username,
-            "admin": user.admin
-        } for user in users
-    ]
+        return PaginatedUsersResponse(
+            message=f"Retrieved page {page} of {total_pages} with {len(user_list)} users",
+            users=user_list,
+            total=total_count,
+            page=page,
+            page_size=page_size,
+            total_pages=total_pages,
+            status_code=status.HTTP_200_OK
+        )
