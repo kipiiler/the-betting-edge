@@ -3,6 +3,7 @@ from sqlmodel import Session, select, func
 from app.models.user import User
 from app.models.submission import Submission
 from app.models.job import Job
+from app.models.leaderboard import LeaderBoard
 from app.middleware.auth import require_admin
 from app.service.db.postgres import engine
 
@@ -73,7 +74,12 @@ def delete_user(target_username: str, user: User = Depends(require_admin), sessi
     for job in user_jobs:
         session.delete(job)
     
+    # Delete all leaderboard entries associated with the user
+    user_leaderboard_entries = session.exec(select(LeaderBoard).where(LeaderBoard.username == target_username)).all()
+    for entry in user_leaderboard_entries:
+        session.delete(entry)
+    
     # Delete the user
     session.delete(target_user)
     session.commit()
-    return {"message": f"User '{target_username}' and {len(user_jobs)} associated jobs have been successfully deleted"}
+    return {"message": f"User '{target_username}', {len(user_jobs)} associated jobs, and {len(user_leaderboard_entries)} leaderboard entries have been successfully deleted"}
