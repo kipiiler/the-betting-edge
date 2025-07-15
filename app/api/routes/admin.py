@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select, func
 from app.models.user import User
 from app.models.submission import Submission
-from app.models.job import Job
+from app.models.job import Job, JobType
 from app.middleware.auth import require_admin
 from app.service.db.postgres import engine
 
@@ -46,3 +46,17 @@ def toggle_admin(target_username: str, user: User = Depends(require_admin), sess
     session.commit()
     session.refresh(target_user)
     return {"username": target_user.username, "admin": target_user.admin}
+
+@router.get("/scaling-jobs")
+def get_scaling_jobs(user: User = Depends(require_admin), session: Session = Depends(get_session)):
+    return session.exec(
+        select(Job).where(Job.tag == JobType.SCALING)
+    ).all()
+
+@router.get("/sim-admin-jobs")
+def get_sim_admin_jobs(user: User = Depends(require_admin), session: Session = Depends(get_session)):
+    return session.exec(
+        select(Job).where(
+            (Job.tag == JobType.SIMULATION_ADMIN) | (Job.tag == None)
+        )
+    ).all()

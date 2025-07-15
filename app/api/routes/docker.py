@@ -6,7 +6,7 @@ from fastapi import (APIRouter, HTTPException, Depends, status)
 from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.producer import MQProducer
 from app.models.rabbit_message import SimulationMessageType
-from app.models.job import Job, JobStatus
+from app.models.job import Job, JobStatus, JobType
 from app.service.db.postgres import engine
 from app.middleware.auth import require_admin
 from app.models.user import User
@@ -62,7 +62,7 @@ async def scale_pool(
         # Create DB job -----------------------------------------------------------
         job_id = str(uuid.uuid4())
         with Session(engine) as session:
-            job = Job(id=job_id, username=user.username, status=JobStatus.PENDING)
+            job = Job(id=job_id, username=user.username, status=JobStatus.PENDING, tag=JobType.SCALING)
             session.add(job)
             session.commit()
         

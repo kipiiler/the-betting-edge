@@ -22,7 +22,6 @@ from app.service.docker.main import DockerService
 from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.base_worker import MQBaseWorker
 from app.service.db.supabase import SupabaseBucketService
-from app.service.rabbitmq.producer import MQProducer
 from sqlmodel import select
 from typing import Tuple
 
@@ -188,7 +187,6 @@ class SimulationWorker(MQBaseWorker):
         """
         job_id = data['job_id']
         target_size = data['target_size']
-        job_retries = data['job_retries']
         logger.info(f"Starting scale-up: need {target_size - total_containers} new containers") 
 
         try:
@@ -207,16 +205,8 @@ class SimulationWorker(MQBaseWorker):
         curr_status = self.docker_pool_manager.get_pool_status()
         curr_total_container = curr_status['total_containers']
         if (curr_total_container < target_size):
-            # case where scaling down is not done yet 
-            # if already 3 retries, set job to failed
-            if job_retries >= settings.SCALE_DOCKER_MAX_RETRIES:
-                error_message = f"""Failed to scale up container: {e}, current total number of container is  
-                        {curr_total_container} but target_size is {target_size}"""
-                logger.error(error_message)
-                self._commit_scale_failed(job_id, error_message)
-            else:
-                # send back to the queue for retries
-                await self._requeue_scale_job(data)
+            await self._requeue_scale_job(data)
+            return
 
     async def _scale_down_docker(self, data: dict, total_containers: int):
         """
@@ -224,7 +214,6 @@ class SimulationWorker(MQBaseWorker):
         """
         job_id = data['job_id']
         target_size = data['target_size']
-        job_retries = data['job_retries']
 
         # Get num of containers to be removed
         to_remove_count = total_containers - target_size
@@ -272,48 +261,55 @@ class SimulationWorker(MQBaseWorker):
             self._commit_scale_finished(job_id, "Scale down completed successfully.")
             return
         elif (to_remove_count > 0):
-            # case where scaling down is not done yet 
-            # if already 3 retries, set job to failed
-            if job_retries >= settings.SCALE_DOCKER_MAX_RETRIES:
-                curr_status = self.docker_pool_manager.get_pool_status()
-                curr_total_container = curr_status['total_containers']
-                failed_message = f"""Failed to scale down container after {settings.SCALE_DOCKER_MAX_RETRIES} tries, current total number of container is 
-                                    {curr_total_container} but target_size is {target_size}"""
-                self._commit_scale_failed(job_id, failed_message)
-            else:
-                # send back to the queue for retries
-                await self._requeue_scale_job(data)
+            await self._requeue_scale_job(data)
+            return
 
     async def _requeue_scale_job(self, data: dict) -> None:
-        try:
-            await asyncio.sleep(5)
-            data["job_retries"] = data.get("job_retries", 0) + 1
+        job_id = data['job_id']
+        job_retries = data['job_retries']
+        target_size = data['target_size']
 
-            if not self.channel:
-                await self.connect()
+        if job_retries >= settings.SCALE_DOCKER_MAX_RETRIES:
+            # case where scaling down is not done yet 
+            # if already 3 retries, set job to failed
+            curr_status = self.docker_pool_manager.get_pool_status()
+            curr_total_container = curr_status['total_containers']
+            failed_message = f"""
+                            Scaling failed after {settings.SCALE_DOCKER_MAX_RETRIES} retries.
+                            Target size: {target_size}, Current size: {curr_total_container}.
+                            """
+            self._commit_scale_failed(job_id, failed_message)
+        else:
+            # send back to the queue for retries
+            try:
+                await asyncio.sleep(5)
+                data["job_retries"] += 1
 
-            message_body = json.dumps(data).encode()
-            assert self.channel is not None
-            exchange = await self.channel.get_exchange("")
-            await exchange.publish(
-                aio_pika.Message(
-                    body=message_body,
-                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT
-                ),
-                routing_key=self.queue_name
-            )
+                if not self.channel:
+                    await self.connect()
 
-            logger.info(
-                f"[SCALE] Re-queued job {data['job_id']} "
-                f"(retry {data['job_retries']})"
-            )
+                message_body = json.dumps(data).encode()
+                assert self.channel is not None
+                exchange = await self.channel.get_exchange("")
+                await exchange.publish(
+                    aio_pika.Message(
+                        body=message_body,
+                        delivery_mode=aio_pika.DeliveryMode.PERSISTENT
+                    ),
+                    routing_key=self.queue_name
+                )
 
-        except Exception as e:
-            logger.error(f"[SCALE] Failed to re-queue job: {e}")
-            await self._commit_scale_failed(
-                data["job_id"],
-                "Scale operation failed and could not be re-queued"
-            )
+                logger.info(
+                    f"[SCALE] Re-queued job {data['job_id']} "
+                    f"(retry {data['job_retries']})"
+                )
+
+            except Exception as e:
+                logger.error(f"[SCALE] Failed to re-queue job: {e}")
+                await self._commit_scale_failed(
+                    data["job_id"],
+                    "Scale operation failed and could not be re-queued"
+                )
 
     def _commit_scale_finished(self, job_id: int, message: str): 
         """
@@ -323,7 +319,7 @@ class SimulationWorker(MQBaseWorker):
             with Session(engine) as session:
                 job = session.exec(select(Job).where(Job.id == job_id)).first()
                 job.status = JobStatus.FINISHED
-                job.result_data = None
+                job.result_data = message
                 session.add(job)
                 session.commit()
                 session.refresh(job)
@@ -339,7 +335,7 @@ class SimulationWorker(MQBaseWorker):
             with Session(engine) as session:
                 job = session.exec(select(Job).where(Job.id == job_id)).first()
                 job.status = JobStatus.FAILED
-                job.result_data = None
+                job.result_data = message
                 job.error_message = message
                 session.add(job)
                 session.commit()
