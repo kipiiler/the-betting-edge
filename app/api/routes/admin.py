@@ -46,3 +46,34 @@ def toggle_admin(target_username: str, user: User = Depends(require_admin), sess
     session.commit()
     session.refresh(target_user)
     return {"username": target_user.username, "admin": target_user.admin}
+
+@router.post("/verify-user/{target_username}")
+def verify_user(target_username: str, user: User = Depends(require_admin), session: Session = Depends(get_session)):
+    target_user = session.exec(select(User).where(User.username == target_username)).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    target_user.is_verified = not target_user.is_verified
+    session.add(target_user)
+    session.commit()
+    session.refresh(target_user)
+    return {"username": target_user.username, "is_verified": target_user.is_verified}
+
+@router.delete("/user/{target_username}")
+def delete_user(target_username: str, user: User = Depends(require_admin), session: Session = Depends(get_session)):
+    if target_username == user.username:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+
+    target_user = session.exec(select(User).where(User.username == target_username)).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Delete all jobs associated with the user first
+    user_jobs = session.exec(select(Job).where(Job.username == target_username)).all()
+    for job in user_jobs:
+        session.delete(job)
+    
+    # Delete the user
+    session.delete(target_user)
+    session.commit()
+    return {"message": f"User '{target_username}' and {len(user_jobs)} associated jobs have been successfully deleted"}
