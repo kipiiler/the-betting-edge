@@ -19,13 +19,20 @@ class JobStatus(str, PyEnum):
     FINISHED = "Finished"
     FAILED = "Failed"
 
+class JobType(str, PyEnum):
+    SIMULATION_USER = "sim_user"
+    SIMULATION_ADMIN = "sim_admin"
+    SCALING = "scaling"
+
 class Job(SQLModel, table=True):
     """
     Job model for storing job information.
     """
     id: str = Field(default=None, primary_key=True)
     username: str = Field(foreign_key="user.username", index=True)
-    tag: Optional[str] = Field(default=None)
+    tag: Optional[JobType] = Field(
+        sa_column=Column(Enum(JobType), default=None, nullable=True)
+    )
     status: JobStatus = Field(
         sa_column=Column(Enum(JobStatus), default=JobStatus.PENDING, nullable=False)
     )
