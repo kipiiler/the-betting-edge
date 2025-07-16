@@ -49,14 +49,18 @@ def toggle_admin(target_username: str, user: User = Depends(require_admin), sess
 
 @router.get("/scaling-jobs")
 def get_scaling_jobs(user: User = Depends(require_admin), session: Session = Depends(get_session)):
-    return session.exec(
+    res = session.exec(
         select(Job).where(Job.tag == JobType.SCALING)
     ).all()
+    
+    return res if res else []
 
 @router.get("/sim-admin-jobs")
 def get_sim_admin_jobs(user: User = Depends(require_admin), session: Session = Depends(get_session)):
-    return session.exec(
+    res = session.exec(
         select(Job).where(
-            (Job.tag == JobType.SIMULATION_ADMIN) | (Job.tag == None)
+            (Job.tag == JobType.SIM_ADMIN) | (Job.tag == None)
         )
     ).all()
+    
+    return res if res else [] 

@@ -20,8 +20,8 @@ class JobStatus(str, PyEnum):
     FAILED = "Failed"
 
 class JobType(str, PyEnum):
-    SIMULATION_USER = "sim_user"
-    SIMULATION_ADMIN = "sim_admin"
+    SIM_USER = "sim_user"
+    SIM_ADMIN = "sim_admin"
     SCALING = "scaling"
 
 class Job(SQLModel, table=True):

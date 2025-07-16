@@ -403,7 +403,7 @@ async def async_run_user_simulation(
     # Create the job and add it to the DB
     job_id = str(uuid.uuid4())
     with Session(engine) as session:
-        job = Job(id=job_id, username=user.username, status=JobStatus.PENDING, tag=JobType.SIMULATION_ADMIN)
+        job = Job(id=job_id, username=user.username, status=JobStatus.PENDING, tag=JobType.SIM_ADMIN)
         session.add(job)
         session.commit()
         
