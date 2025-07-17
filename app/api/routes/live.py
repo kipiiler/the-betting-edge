@@ -11,11 +11,16 @@ router = APIRouter(prefix="/live", tags=["live"])
 class GameDataResponse(BaseModel):
     """Response model for game data."""
     message: str
+    game_id: str
+    game_uuid: str
+    job_id: str
     game_data: Dict[str, Any]
 
 class GameSummaryResponse(BaseModel):
     """Response model for game summary with ID and players."""
     game_id: str
+    game_uuid: str
+    job_id: str
     players: List[str]
 
 class AllGamesResponse(BaseModel):
@@ -23,11 +28,16 @@ class AllGamesResponse(BaseModel):
     message: str
     games: List[GameSummaryResponse]
 
+class JobGameInfo(BaseModel):
+    """Response model for individual game info within a job."""
+    game_id: str
+    game_uuid: str
+
 class JobGamesResponse(BaseModel):
     """Response model for games related to a job."""
     message: str
     job_id: str
-    game_ids: List[str]
+    games: List[JobGameInfo]
 
 class ErrorResponse(BaseModel):
     """Standard error response model."""
@@ -63,13 +73,19 @@ def get_job_games(job_id: str):
                 detail=f"No games found for job ID '{job_id}'."
             )
         
-        # Extract game IDs (use id field)
-        game_ids = [str(game_log.id) for game_log in game_logs]
+        # Extract game info (id and game_uuid)
+        games = [
+            JobGameInfo(
+                game_id=str(game_log.id),
+                game_uuid=game_log.game_uuid or ""
+            )
+            for game_log in game_logs
+        ]
         
         return JobGamesResponse(
-            message=f"Found {len(game_ids)} games for job {job_id}.",
+            message=f"Found {len(games)} games for job {job_id}.",
             job_id=job_id,
-            game_ids=game_ids
+            games=games
         )
 
 @router.get(
@@ -101,6 +117,8 @@ def get_all_games():
                 
                 games_summary.append(GameSummaryResponse(
                     game_id=str(game_log.id),
+                    game_uuid=game_log.game_uuid or "",
+                    job_id=game_log.job_id or "",
                     players=players
                 ))
             
@@ -138,5 +156,8 @@ def get_game_data(game_id: str):
         
         return GameDataResponse(
             message="Game data retrieved successfully.",
+            game_id=str(game_log_record.id),
+            game_uuid=game_log_record.game_uuid or "",
+            job_id=game_log_record.job_id or "",
             game_data=game_log_record.game_data
         )
