@@ -41,5 +41,6 @@ class Settings(BaseSettings):
     DOCKER_POOL_MONITOR_INTERVAL: int = 30  # Seconds between pool health checks
     DOCKER_CONTAINER_ACQUISITION_TIMEOUT: int = 30  # Seconds to wait for available container
     DOCKER_POOL_MAX_RETRIES: int = 3  # Max retries when no containers available
+    SCALE_DOCKER_MAX_RETRIES: int = 3
 
 settings = Settings()

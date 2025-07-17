@@ -6,3 +6,4 @@ class SimulationMessageType(str, PyEnum):
     """
     RUN = "RUN"
     RUN_USER = "RUN_USER"
+    SCALE_DOCKER = "SCALE_DOCKER"

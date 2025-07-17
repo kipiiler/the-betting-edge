@@ -23,7 +23,7 @@ from sqlmodel import Session, select
 
 from app.config.setting import settings
 from app.middleware.auth import require_user, require_admin
-from app.models.job import Job, JobStatus
+from app.models.job import Job, JobStatus, JobType
 from app.models.rabbit_message import SimulationMessageType
 from app.models.user import User
 from app.models.submission import Submission
@@ -403,7 +403,7 @@ async def async_run_user_simulation(
     # Create the job and add it to the DB
     job_id = str(uuid.uuid4())
     with Session(engine) as session:
-        job = Job(id=job_id, username=user.username, status=JobStatus.PENDING)
+        job = Job(id=job_id, username=user.username, status=JobStatus.PENDING, tag=JobType.SIM_ADMIN)
         session.add(job)
         session.commit()
         
