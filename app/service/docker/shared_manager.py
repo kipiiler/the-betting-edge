@@ -62,6 +62,9 @@ class SharedDockerPoolManager:
     ACTIVE_KEY = "docker_pool:active"
     LOCK_KEY = "docker_pool:lock"
     LOCK_TIMEOUT = 5  # seconds
+
+    SCALING_LOCK_KEY = "docker_pool:scaling-lock"
+    SCALING_LOCK_TIMEOUT = 10
     
     def __init__(self):
         self.docker_service = DockerService()
@@ -219,6 +222,43 @@ class SharedDockerPoolManager:
                         logger.error(f"Error releasing lock {self.key}: {e}")
         
         return RedisLock(self.redis_client, self.LOCK_KEY, timeout)
+
+    def _acquire_scaling_lock(self, timeout: int = None):
+        """Acquire lock for scaling operations"""
+        if timeout is None:
+            timeout = self.SCALING_LOCK_TIMEOUT
+        key = self.SCALING_LOCK_KEY
+        class ScalingLock:
+            def __init__(self, redis_client, key, timeout):
+                self.redis_client = redis_client
+                self.key = key
+                self.timeout = timeout
+                self.acquired = False
+            
+            def __enter__(self):
+                end_time = time.time() + self.timeout
+                while time.time() < end_time:
+                    if self.redis_client.set(self.key, "locked",
+                                             ex=self.timeout, nx=True):
+                        self.acquired = True
+                        return self
+
+                    time.sleep(0.1)
+                raise Exception(
+                    f"Failed to acquire scaling lock {self.key} within "
+                    f"{self.timeout} seconds"
+                )
+            
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                if self.acquired:
+                    try:
+                        self.redis_client.delete(self.key)
+                    except Exception as e:
+                        logger.error(f"Error releasing scaling lock {self.key}: {e}")
+
+        return ScalingLock(self.redis_client, key, timeout)
+
+
 
     def _get_pool_containers(self) -> List[PooledContainer]:
         """Get all containers in the idle pool."""
