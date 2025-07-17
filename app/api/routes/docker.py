@@ -1,7 +1,34 @@
-from fastapi import APIRouter, HTTPException
+import uuid
+
+from sqlmodel import Session
+from http.client import HTTPException
+from fastapi import (APIRouter, HTTPException, Depends, status)
 from app.service.docker.shared_manager import SharedDockerPoolManager
+from app.service.rabbitmq.producer import MQProducer
+from app.models.rabbit_message import SimulationMessageType
+from app.models.job import Job, JobStatus, JobType
+from app.service.db.postgres import engine
+from app.middleware.auth import require_admin
+from app.models.user import User
+from pydantic import BaseModel, Field
+from app.config.setting import settings
 
 router = APIRouter(prefix="/docker", tags=["docker"])
+
+class SimulationQueuedResponse(BaseModel):
+    """Returned when a simulation request is accepted and queued."""
+    job_id: str = Field(..., example="9a11ee55-4deb-4889-baa1-1a3cee051a2c")
+    job_status: str = Field("Pending", example="Pending")
+    status_code: int = Field(status.HTTP_200_OK, example=200)
+    message: str = Field(
+        ...,
+        example="Files uploaded and simulation started",
+    )
+
+class ErrorResponse(BaseModel):
+    """Standard error wrapper used by every endpoint."""
+    error: str
+    status_code: int = Field(status.HTTP_400_BAD_REQUEST, example=400)
 
 @router.get("/pool/status")
 async def get_pool_status():
@@ -16,20 +43,48 @@ async def get_pool_status():
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to get pool status: {str(e)}")
 
-@router.post("/pool/scale")
-async def scale_pool(target_size: int):
+@router.post("/pool/scale", 
+            status_code=status.HTTP_200_OK,
+            responses={
+                400: {"model": ErrorResponse},
+                500: {"model": ErrorResponse},
+            },)
+async def scale_pool(
+    target_size: int, 
+    user: User = Depends(require_admin) 
+    ):
     """Scale the shared Docker container pool to a target size."""
+
+    if (target_size < settings.DOCKER_POOL_SIZE):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"target_size must have more than {settings.DOCKER_POOL_SIZE}")
+    
     try:
-        pool_manager = SharedDockerPoolManager()
-        current_status = pool_manager.get_pool_status()
+        # Create DB job -----------------------------------------------------------
+        job_id = str(uuid.uuid4())
+        with Session(engine) as session:
+            job = Job(id=job_id, username=user.username, status=JobStatus.PENDING, tag=JobType.SCALING)
+            session.add(job)
+            session.commit()
         
-        return {
-            "success": True,
-            "message": f"Pool status retrieved. Current size: {current_status.get('total_containers', 0)}, Target: {target_size}",
-            "current_status": current_status
-        }
+        # send the job to the queue
+        producer = MQProducer()
+        await producer.send_message(
+            "simulation_queue", {
+                "job_id": job_id,
+                "username": user.username,
+                "target_size": target_size,
+                "job_retries": 0,
+                "type": SimulationMessageType.SCALE_DOCKER.value
+            }
+        )
+        await producer.close()
+
+        return SimulationQueuedResponse(job_id=job_id, message="Scale docker container pool started")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get pool status: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to scale pool")
+    
+    
+    
 
 @router.get("/containers")
 async def get_all_containers():

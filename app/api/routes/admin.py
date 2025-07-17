@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select, func
 from app.models.user import User
 from app.models.submission import Submission
-from app.models.job import Job
 from app.models.leaderboard import LeaderBoard
+from app.models.job import Job, JobType
 from app.middleware.auth import require_admin
 from app.service.db.postgres import engine
 
@@ -83,3 +83,21 @@ def delete_user(target_username: str, user: User = Depends(require_admin), sessi
     session.delete(target_user)
     session.commit()
     return {"message": f"User '{target_username}', {len(user_jobs)} associated jobs, and {len(user_leaderboard_entries)} leaderboard entries have been successfully deleted"}
+
+@router.get("/scaling-jobs")
+def get_scaling_jobs(user: User = Depends(require_admin), session: Session = Depends(get_session)):
+    res = session.exec(
+        select(Job).where(Job.tag == JobType.SCALING)
+    ).all()
+    
+    return res if res else []
+
+@router.get("/sim-admin-jobs")
+def get_sim_admin_jobs(user: User = Depends(require_admin), session: Session = Depends(get_session)):
+    res = session.exec(
+        select(Job).where(
+            (Job.tag == JobType.SIM_ADMIN) | (Job.tag == None)
+        )
+    ).all()
+    
+    return res if res else [] 
