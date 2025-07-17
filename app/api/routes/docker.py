@@ -1,7 +1,6 @@
 import uuid
 
 from sqlmodel import Session
-from http.client import HTTPException
 from fastapi import (APIRouter, HTTPException, Depends, status)
 from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.producer import MQProducer

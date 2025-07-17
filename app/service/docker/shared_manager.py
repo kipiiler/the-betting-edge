@@ -63,7 +63,7 @@ class SharedDockerPoolManager:
     LOCK_KEY = "docker_pool:lock"
     LOCK_TIMEOUT = 5  # seconds
 
-    SCALING_LOCK_KEY = "docker_pool:scaling-lock"
+    SCALING_LOCK_KEY = "docker_pool:scaling_lock"
     SCALING_LOCK_TIMEOUT = 10
     
     def __init__(self):

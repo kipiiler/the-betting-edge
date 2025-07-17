@@ -36,7 +36,7 @@ def shutdown_docker_pool():
                 "docker_pool:lock",
                 "docker_pool:initialized",
                 "docker_pool:monitor_lock",
-                "docker_pool:scaling-lock"
+                "docker_pool:scaling_lock"
             ]
             
             for key in redis_keys_to_clear:
@@ -85,7 +85,7 @@ def cleanup_all_redis_docker_state():
                 "docker_pool:lock",
                 "docker_pool:initialized",
                 "docker_pool:monitor_lock",
-                "docker_pool:scaling-lock"
+                "docker_pool:scaling_lock"
             ]
             
             for key in known_keys:

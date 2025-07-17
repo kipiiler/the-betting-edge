@@ -128,7 +128,7 @@ class SimulationWorker(MQBaseWorker):
         """
         try:
             with self.docker_pool_manager._acquire_scaling_lock():
-                logger.info("Scaling lock acquried")
+                logger.info("Scaling lock acquired")
 
                 job_id = data['job_id']
                 target_size = data['target_size']
@@ -148,7 +148,7 @@ class SimulationWorker(MQBaseWorker):
 
                         try: 
                             session.commit()
-                            logger.info("Commit succceeded")
+                            logger.info("Commit succeeded")
                             session.refresh(job)
                         except Exception as e:
                             logger.error(f"❌ Commit failed: {e}")
@@ -165,7 +165,7 @@ class SimulationWorker(MQBaseWorker):
                 if (total_containers == target_size):
                     # No Scale
                     logger.info("No scaling needed, pool already at target size")
-                    self._commit_scale_finished(job_id, "Pool already at target size")
+                    await self._commit_scale_finished(job_id, "Pool already at target size")
                     return
                 elif (target_size > total_containers):
                     # Scale up
@@ -178,7 +178,7 @@ class SimulationWorker(MQBaseWorker):
                     await self._scale_down_docker(data, total_containers)
         except Exception as e:
             logger.warning(f"Skipped scaling job: {e}")
-            self._commit_scale_failed(data["job_id"], str(e))
+            await self._commit_scale_failed(data["job_id"], str(e))
         
     
     async def _scale_up_docker(self, data: dict, total_containers: int):
@@ -196,7 +196,7 @@ class SimulationWorker(MQBaseWorker):
                     raise Exception("add_container_to_pool failed")
             
             logger.info("Scale-up finished, committing success")
-            self._commit_scale_finished(job_id, "Scale up completed successfully.")
+            await self._commit_scale_finished(job_id, "Scale up completed successfully.")
             return
 
         except Exception as e:
@@ -224,7 +224,7 @@ class SimulationWorker(MQBaseWorker):
             idle_containers = self.docker_pool_manager._get_pool_containers()
             for container in idle_containers:
                 if to_remove_count == 0:
-                    self._commit_scale_finished(job_id, "Scale down completed successfully.")
+                    await self._commit_scale_finished(job_id, "Scale down completed successfully.")
                     return
                 
                 logger.info(f"Removing idle {container.container_name}")
@@ -236,13 +236,13 @@ class SimulationWorker(MQBaseWorker):
         # Remove active containers if needed
         try:
             if (to_remove_count == 0):
-                self._commit_scale_finished(job_id, "Scale down completed successfully.")
+                await self._commit_scale_finished(job_id, "Scale down completed successfully.")
                 return
             elif (to_remove_count > 0):
                 active_containers = self.docker_pool_manager._get_active_containers()
                 for container in active_containers:
                     if to_remove_count == 0:
-                        self._commit_scale_finished(job_id, "Scale down completed successfully.")
+                        await self._commit_scale_finished(job_id, "Scale down completed successfully.")
                         return
                     
                     game_status = self.docker_pool_manager.docker_service.check_game_container_status(container.port, sim=self.sim_mode)
@@ -258,7 +258,7 @@ class SimulationWorker(MQBaseWorker):
             logger.error(f"Error removing active containers: {e}")
         
         if (to_remove_count == 0):
-            self._commit_scale_finished(job_id, "Scale down completed successfully.")
+            await self._commit_scale_finished(job_id, "Scale down completed successfully.")
             return
         elif (to_remove_count > 0):
             await self._requeue_scale_job(data)
@@ -278,7 +278,7 @@ class SimulationWorker(MQBaseWorker):
                             Scaling failed after {settings.SCALE_DOCKER_MAX_RETRIES} retries.
                             Target size: {target_size}, Current size: {curr_total_container}.
                             """
-            self._commit_scale_failed(job_id, failed_message)
+            await self._commit_scale_failed(job_id, failed_message)
         else:
             # send back to the queue for retries
             try:
@@ -311,7 +311,7 @@ class SimulationWorker(MQBaseWorker):
                     "Scale operation failed and could not be re-queued"
                 )
 
-    def _commit_scale_finished(self, job_id: int, message: str): 
+    async def _commit_scale_finished(self, job_id: int, message: str): 
         """
             Set job DB to finished
         """
@@ -327,7 +327,7 @@ class SimulationWorker(MQBaseWorker):
             logger.error(f"❌ Outer DB error: {e}")
             traceback.print_exc()
     
-    def _commit_scale_failed(self, job_id: int, message: str): 
+    async def _commit_scale_failed(self, job_id: int, message: str): 
         """
             Set job DB to failed
         """
