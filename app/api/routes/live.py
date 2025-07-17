@@ -34,11 +34,9 @@ class ErrorResponse(BaseModel):
     error: str
     status_code: int = Field(status.HTTP_400_BAD_REQUEST, example=400)
 
-
 # ──────────────────────────────────────────────────────────────────────────────
 # Router
 # ──────────────────────────────────────────────────────────────────────────────
-
 
 @router.get("/status")
 async def live_status():
@@ -65,8 +63,8 @@ def get_job_games(job_id: str):
                 detail=f"No games found for job ID '{job_id}'."
             )
         
-        # Extract game IDs
-        game_ids = [game_log.game_uuid for game_log in game_logs]
+        # Extract game IDs (use id field)
+        game_ids = [str(game_log.id) for game_log in game_logs]
         
         return JobGamesResponse(
             message=f"Found {len(game_ids)} games for job {job_id}.",
@@ -102,7 +100,7 @@ def get_all_games():
                         players = list(game_data["playerIdToUsername"].values())
                 
                 games_summary.append(GameSummaryResponse(
-                    game_id=game_log.game_uuid,
+                    game_id=str(game_log.id),
                     players=players
                 ))
             
@@ -126,20 +124,11 @@ def get_all_games():
 )
 def get_game_data(game_id: str):
     """
-    Fetches game data from the database using the game ID.
-    The game_id can be either a UUID or a game_uuid string.
+    Fetches game data from the database using the game ID (UUID).
     """
     with Session(engine) as session:
-        # Try to find by game_uuid first (string lookup)
-        game_log_record = session.exec(select(GameLog).where(GameLog.game_uuid == game_id)).first()
-        
-        # If not found, try to find by ID (UUID lookup)
-        if not game_log_record:
-            try:
-                game_log_record = session.exec(select(GameLog).where(GameLog.id == game_id)).first()
-            except:
-                # Invalid UUID format, keep game_log_record as None
-                pass
+        # Find by id (UUID) only
+        game_log_record = session.exec(select(GameLog).where(GameLog.id == game_id)).first()
 
         if not game_log_record:
             raise HTTPException(
