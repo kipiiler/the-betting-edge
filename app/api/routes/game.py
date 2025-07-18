@@ -473,21 +473,21 @@ async def async_run_test_simulation(
         
         # Clean up old jobs for non-admin users (older than 2 weeks)
         # if not user.admin:
-        two_weeks_ago = datetime.datetime.now() - timedelta(days=2)
-        old_jobs = session.exec(
-            select(Job).where(
-                (Job.username == user.username) & 
-                (Job.created_at < two_weeks_ago)
-            )
-        ).all()
+        # two_weeks_ago = datetime.datetime.now() - timedelta(days=2)
+        # old_jobs = session.exec(
+        #     select(Job).where(
+        #         (Job.username == user.username) & 
+        #         (Job.created_at < two_weeks_ago)
+        #     )
+        # ).all()
         
-        if old_jobs:
-            for old_job in old_jobs:
-                session.delete(old_job)
-            session.commit()
-            logger.info(f"Cleaned up {len(old_jobs)} old jobs for user {user.username}")
-        else:
-            logger.info(f"No old jobs to clean up for user {user.username}")
+        # if old_jobs:
+        #     for old_job in old_jobs:
+        #         session.delete(old_job)
+        #     session.commit()
+        #     logger.info(f"Cleaned up {len(old_jobs)} old jobs for user {user.username}")
+        # else:
+        #     logger.info(f"No old jobs to clean up for user {user.username}")
 
     # Create DB job -----------------------------------------------------------
     job_id = str(uuid.uuid4())
