@@ -39,6 +39,11 @@ class JobGamesResponse(BaseModel):
     job_id: str
     games: List[JobGameInfo]
 
+class AllJobIdsResponse(BaseModel):
+    """Response model for all job IDs in game logs."""
+    message: str
+    job_ids: List[str]
+
 class ErrorResponse(BaseModel):
     """Standard error response model."""
     error: str
@@ -51,6 +56,42 @@ class ErrorResponse(BaseModel):
 @router.get("/status")
 async def live_status():
     return {"status": "live"}
+
+@router.get(
+    "/job-ids",
+    summary="Retrieve all unique job IDs from game logs",
+    response_model=AllJobIdsResponse,
+    status_code=status.HTTP_200_OK,
+    responses={500: {"model": ErrorResponse}},
+)
+def get_all_job_ids():
+    """
+    Fetches all unique job IDs from the game logs table.
+    """
+    with Session(engine) as session:
+        try:
+            # Get all game logs
+            game_logs = session.exec(select(GameLog)).all()
+            
+            # Extract unique job IDs, filtering out None values
+            job_ids = list(set(
+                game_log.job_id for game_log in game_logs 
+                if game_log.job_id is not None
+            ))
+            
+            # Sort for consistent ordering
+            job_ids.sort()
+            
+            return AllJobIdsResponse(
+                message=f"Retrieved {len(job_ids)} unique job IDs successfully.",
+                job_ids=job_ids
+            )
+            
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Error retrieving job IDs: {str(e)}"
+            )
 
 @router.get(
     "/job/{job_id}/games",
