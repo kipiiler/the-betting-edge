@@ -26,7 +26,6 @@ def format_username_for_container(username: str) -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # create_db_and_tables()  # Commented out - using alembic migrations instead
     print("Application starting")
 
     # supabase 
