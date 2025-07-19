@@ -8,6 +8,9 @@ from app.models.user import User
 from app.service.db.utils import delete_username
 from passlib.hash import bcrypt
 
+# Import all models to ensure SQLAlchemy can resolve relationships
+import app.models
+
 """
     Execute w/ command: docker compose exec server python app/tests/scripts/populate_sub_users.py
 """

@@ -1,0 +1,243 @@
+from fastapi import APIRouter, status, HTTPException
+from pydantic import BaseModel, Field
+from sqlmodel import Session, select
+from typing import Any, Dict, List
+from datetime import datetime
+
+from app.models.game import GameLog
+from app.service.db.postgres import engine
+
+router = APIRouter(prefix="/live", tags=["live"])
+
+class GameDataResponse(BaseModel):
+    """Response model for game data."""
+    message: str
+    game_id: str
+    game_uuid: str
+    job_id: str
+    game_data: Dict[str, Any]
+
+class GameSummaryResponse(BaseModel):
+    """Response model for game summary with ID and players."""
+    game_id: str
+    game_uuid: str
+    job_id: str
+    players: List[str]
+
+class AllGamesResponse(BaseModel):
+    """Response model for all games summary."""
+    message: str
+    games: List[GameSummaryResponse]
+
+class JobGameInfo(BaseModel):
+    """Response model for individual game info within a job."""
+    game_id: str
+    game_uuid: str
+
+class JobGamesResponse(BaseModel):
+    """Response model for games related to a job."""
+    message: str
+    job_id: str
+    games: List[JobGameInfo]
+
+class JobIdWithPlayers(BaseModel):
+    """Response model for job ID with its players and creation time."""
+    job_id: str
+    players: List[str]
+    first_game_created_at: datetime
+
+class AllJobIdsResponse(BaseModel):
+    """Response model for all job IDs in game logs."""
+    message: str
+    jobs: List[JobIdWithPlayers]
+
+class ErrorResponse(BaseModel):
+    """Standard error response model."""
+    error: str
+    status_code: int = Field(status.HTTP_400_BAD_REQUEST, example=400)
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Router
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/status")
+async def live_status():
+    return {"status": "live"}
+
+@router.get(
+    "/job-ids",
+    summary="Retrieve all unique job IDs from game logs with their players and creation times",
+    response_model=AllJobIdsResponse,
+    status_code=status.HTTP_200_OK,
+    responses={500: {"model": ErrorResponse}},
+)
+def get_all_job_ids():
+    """
+    Fetches all unique job IDs from the game logs table along with their players and creation time.
+    Since all games with the same job_id have the same players, we extract players from one game per job.
+    We also track the earliest created_at time for each job_id.
+    """
+    with Session(engine) as session:
+        try:
+            # Get all game logs
+            game_logs = session.exec(select(GameLog)).all()
+            
+            # Group games by job_id and extract players and earliest creation time for each job
+            job_id_to_info = {}
+            
+            for game_log in game_logs:
+                if game_log.job_id is None:
+                    continue
+                    
+                # If we haven't seen this job_id yet, extract players and set creation time
+                if game_log.job_id not in job_id_to_info:
+                    game_data = game_log.game_data
+                    players = []
+                    
+                    # Extract players from game data
+                    if "playerIdToUsername" in game_data:
+                        if isinstance(game_data["playerIdToUsername"], dict):
+                            players = list(game_data["playerIdToUsername"].values())
+                    
+                    job_id_to_info[game_log.job_id] = {
+                        "players": players,
+                        "first_game_created_at": game_log.created_at
+                    }
+                else:
+                    # Update earliest creation time if this game was created earlier
+                    if game_log.created_at < job_id_to_info[game_log.job_id]["first_game_created_at"]:
+                        job_id_to_info[game_log.job_id]["first_game_created_at"] = game_log.created_at
+            
+            # Create response with job IDs, their players, and creation times
+            jobs = [
+                JobIdWithPlayers(
+                    job_id=job_id, 
+                    players=info["players"],
+                    first_game_created_at=info["first_game_created_at"]
+                )
+                for job_id, info in job_id_to_info.items()
+            ]
+            
+            # Sort by job_id for consistent ordering
+            jobs.sort(key=lambda x: x.job_id)
+            
+            return AllJobIdsResponse(
+                message=f"Retrieved {len(jobs)} unique job IDs with players and creation times successfully.",
+                jobs=jobs
+            )
+            
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Error retrieving job IDs: {str(e)}"
+            )
+
+@router.get(
+    "/job/{job_id}/games",
+    summary="Retrieve all game IDs related to a specific job",
+    response_model=JobGamesResponse,
+    status_code=status.HTTP_200_OK,
+    responses={404: {"model": ErrorResponse}},
+)
+def get_job_games(job_id: str):
+    """
+    Fetches all game IDs that are related to a specific job.
+    """
+    with Session(engine) as session:
+        # Find all game logs related to the job
+        game_logs = session.exec(select(GameLog).where(GameLog.job_id == job_id)).all()
+        
+        if not game_logs:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No games found for job ID '{job_id}'."
+            )
+        
+        # Extract game info (id and game_uuid)
+        games = [
+            JobGameInfo(
+                game_id=str(game_log.id),
+                game_uuid=game_log.game_uuid or ""
+            )
+            for game_log in game_logs
+        ]
+        
+        return JobGamesResponse(
+            message=f"Found {len(games)} games for job {job_id}.",
+            job_id=job_id,
+            games=games
+        )
+
+@router.get(
+    "/games",
+    summary="Retrieve all game IDs and their players",
+    response_model=AllGamesResponse,
+    status_code=status.HTTP_200_OK,
+    responses={500: {"model": ErrorResponse}},
+)
+def get_all_games():
+    """
+    Fetches all games from the database and returns their IDs and players.
+    """
+    with Session(engine) as session:
+        try:
+            # Get all game logs
+            game_logs = session.exec(select(GameLog)).all()
+            
+            games_summary = []
+            for game_log in game_logs:
+                game_data = game_log.game_data
+                
+                # Extract players from game data
+                players = []
+                if "playerIdToUsername" in game_data:
+                    # Get usernames from playerIdToUsername mapping
+                    if isinstance(game_data["playerIdToUsername"], dict):
+                        players = list(game_data["playerIdToUsername"].values())
+                
+                games_summary.append(GameSummaryResponse(
+                    game_id=str(game_log.id),
+                    game_uuid=game_log.game_uuid or "",
+                    job_id=game_log.job_id or "",
+                    players=players
+                ))
+            
+            return AllGamesResponse(
+                message=f"Retrieved {len(games_summary)} games successfully.",
+                games=games_summary
+            )
+            
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Error retrieving games: {str(e)}"
+            )
+
+@router.get(
+    "/game/{game_id}",
+    summary="Retrieve game data by game ID",
+    response_model=GameDataResponse,
+    status_code=status.HTTP_200_OK,
+    responses={404: {"model": ErrorResponse}},
+)
+def get_game_data(game_id: str):
+    """
+    Fetches game data from the database using the game ID (UUID).
+    """
+    with Session(engine) as session:
+        # Find by id (UUID) only
+        game_log_record = session.exec(select(GameLog).where(GameLog.id == game_id)).first()
+
+        if not game_log_record:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Game with ID '{game_id}' not found."
+            )
+        
+        return GameDataResponse(
+            message="Game data retrieved successfully.",
+            game_id=str(game_log_record.id),
+            game_uuid=game_log_record.game_uuid or "",
+            job_id=game_log_record.job_id or "",
+            game_data=game_log_record.game_data
+        )

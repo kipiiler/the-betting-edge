@@ -695,27 +695,24 @@ class SimulationWorker(MQBaseWorker):
             
             saved_uuids = []
             with Session(engine) as session:
-                for game_data in list_of_games:
-                    game_uuid_str = game_data.get("gameId")
-                    if not game_uuid_str:
-                        logger.warning("Skipping a game log in array because it has no gameId.")
-                        continue
-
+                for i, game_data in enumerate(list_of_games, 1):
+                    game_uuid_str = str(i)
+                    
                     # Use the direct username to player ID mapping from connection logs
                     # Create reverse mapping (player_id -> username) for the game data
                     player_id_to_username = {str(player_id): username for username, player_id in username_to_player_id.items()}
                     
                     game_data["usernameMapping"] = username_to_player_id
                     game_data["playerIdToUsername"] = player_id_to_username
-                    game_uuid_obj = uuid.UUID(game_uuid_str)
+                    game_uuid_obj = uuid.uuid4()
 
                     if session.get(GameLog, game_uuid_obj):
-                        logger.warning(f"Game log {game_uuid_str} already exists. Skipping.")
+                        logger.warning(f"Game log {game_uuid_obj} already exists. Skipping.")
                         continue
             
                     new_log = GameLog(id=game_uuid_obj, game_uuid=game_uuid_str, game_data=game_data, job_id=job_id)
                     session.add(new_log)
-                    saved_uuids.append(game_uuid_str)
+                    saved_uuids.append(str(game_uuid_obj))
 
                 session.commit()
             
