@@ -2,6 +2,7 @@ from fastapi import APIRouter, status, HTTPException
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 from typing import Any, Dict, List
+from datetime import datetime
 
 from app.models.game import GameLog
 from app.service.db.postgres import engine
@@ -39,10 +40,16 @@ class JobGamesResponse(BaseModel):
     job_id: str
     games: List[JobGameInfo]
 
+class JobIdWithPlayers(BaseModel):
+    """Response model for job ID with its players and creation time."""
+    job_id: str
+    players: List[str]
+    first_game_created_at: datetime
+
 class AllJobIdsResponse(BaseModel):
     """Response model for all job IDs in game logs."""
     message: str
-    job_ids: List[str]
+    jobs: List[JobIdWithPlayers]
 
 class ErrorResponse(BaseModel):
     """Standard error response model."""
@@ -59,32 +66,64 @@ async def live_status():
 
 @router.get(
     "/job-ids",
-    summary="Retrieve all unique job IDs from game logs",
+    summary="Retrieve all unique job IDs from game logs with their players and creation times",
     response_model=AllJobIdsResponse,
     status_code=status.HTTP_200_OK,
     responses={500: {"model": ErrorResponse}},
 )
 def get_all_job_ids():
     """
-    Fetches all unique job IDs from the game logs table.
+    Fetches all unique job IDs from the game logs table along with their players and creation time.
+    Since all games with the same job_id have the same players, we extract players from one game per job.
+    We also track the earliest created_at time for each job_id.
     """
     with Session(engine) as session:
         try:
             # Get all game logs
             game_logs = session.exec(select(GameLog)).all()
             
-            # Extract unique job IDs, filtering out None values
-            job_ids = list(set(
-                game_log.job_id for game_log in game_logs 
-                if game_log.job_id is not None
-            ))
+            # Group games by job_id and extract players and earliest creation time for each job
+            job_id_to_info = {}
             
-            # Sort for consistent ordering
-            job_ids.sort()
+            for game_log in game_logs:
+                if game_log.job_id is None:
+                    continue
+                    
+                # If we haven't seen this job_id yet, extract players and set creation time
+                if game_log.job_id not in job_id_to_info:
+                    game_data = game_log.game_data
+                    players = []
+                    
+                    # Extract players from game data
+                    if "playerIdToUsername" in game_data:
+                        if isinstance(game_data["playerIdToUsername"], dict):
+                            players = list(game_data["playerIdToUsername"].values())
+                    
+                    job_id_to_info[game_log.job_id] = {
+                        "players": players,
+                        "first_game_created_at": game_log.created_at
+                    }
+                else:
+                    # Update earliest creation time if this game was created earlier
+                    if game_log.created_at < job_id_to_info[game_log.job_id]["first_game_created_at"]:
+                        job_id_to_info[game_log.job_id]["first_game_created_at"] = game_log.created_at
+            
+            # Create response with job IDs, their players, and creation times
+            jobs = [
+                JobIdWithPlayers(
+                    job_id=job_id, 
+                    players=info["players"],
+                    first_game_created_at=info["first_game_created_at"]
+                )
+                for job_id, info in job_id_to_info.items()
+            ]
+            
+            # Sort by job_id for consistent ordering
+            jobs.sort(key=lambda x: x.job_id)
             
             return AllJobIdsResponse(
-                message=f"Retrieved {len(job_ids)} unique job IDs successfully.",
-                job_ids=job_ids
+                message=f"Retrieved {len(jobs)} unique job IDs with players and creation times successfully.",
+                jobs=jobs
             )
             
         except Exception as e:
