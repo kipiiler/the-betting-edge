@@ -873,7 +873,8 @@ class SimulationWorker(MQBaseWorker):
         # Verify content first with a test container - FAST FAIL before any resource allocation
         logger.info("Creating test container for file verification...")
         formatted_username = self.docker_pool_manager.docker_service.format_username(username)
-        test_container_name = f"verify_test_{job_id}_{formatted_username}"
+        run_uuid_obj = uuid.uuid4()
+        test_container_name = f"verify_test_{job_id}_{formatted_username}_{run_uuid_obj}_{str(run_uuid_obj)[:8]}"
         try:
             test_container = self.docker_pool_manager.docker_service.client.containers.run(
                 image=settings.RUNNER_IMAGE,
