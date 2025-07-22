@@ -37,15 +37,37 @@ class MQBaseWorker(ABC):
         try:
             await asyncio.Future()
         except asyncio.CancelledError:
-            print(f"{self.name} canceled")
+            print(f"{self.name} received cancellation signal, shutting down gracefully...")
+            await self.shutdown()
+            
+    async def shutdown(self):
+        """Gracefully shutdown the worker."""
+        try:
+            if self.channel and not self.channel.is_closed:
+                await self.channel.close()
+            if self.connection and not self.connection.is_closed:
+                await self.connection.close()
+            print(f"{self.name} shutdown complete")
+        except Exception as e:
+            print(f"{self.name} error during shutdown: {e}")
 
     async def _on_message(self, message: aio_pika.IncomingMessage):
-        async with message.process():
-            try:
-                data = json.loads(message.body.decode())
-                await self.process_message(data)
-            except Exception as e:
-                print(f"{self.name} error: {e}")
+        try:
+            async with message.process():
+                try:
+                    data = json.loads(message.body.decode())
+                    await self.process_message(data)
+                except asyncio.CancelledError:
+                    print(f"{self.name} processing was cancelled")
+                    # Re-raise to properly handle cancellation
+                    raise
+                except Exception as e:
+                    print(f"{self.name} error processing message: {e}")
+        except asyncio.CancelledError:
+            print(f"{self.name} message processing was cancelled")
+            # Don't re-raise here to prevent the error from propagating to the event loop
+        except Exception as e:
+            print(f"{self.name} error in message handler: {e}")
 
     
     @abstractmethod
