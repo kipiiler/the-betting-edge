@@ -47,6 +47,7 @@ class SimulationWorker(MQBaseWorker):
         super().__init__("simulation_queue", name)
         self.docker_pool_manager = SharedDockerPoolManager()
         self.worker_id = f"sim_worker_{name}"
+        self.sim_mode = True
 
     async def process_message(self, data: dict):
         """
@@ -118,6 +119,104 @@ class SimulationWorker(MQBaseWorker):
             return True
         except Exception as e:
             logger.error(f"Health check failed for {container_name}: {e}")
+            return False
+
+    async def _ensure_channel_ready(self) -> bool:
+        """Ensure channel is ready for use, reconnect if necessary."""
+        max_retries = 3
+        retry_delay = 2
+        
+        for attempt in range(max_retries):
+            try:
+                # Check if channel exists and is not closed
+                if self.channel and not self.channel.is_closed:
+                    # Test the channel by getting the default exchange
+                    try:
+                        await self.channel.get_exchange("", passive=True)
+                        return True
+                    except Exception:
+                        # Channel exists but is not functional, mark as closed
+                        logger.warning("Channel exists but is not functional, will reconnect")
+                
+                # Channel is None, closed, or not functional - need to reconnect
+                logger.info(f"Channel is not ready, attempting to reconnect (attempt {attempt + 1}/{max_retries})...")
+                
+                # Close existing connections cleanly
+                if self.channel and not self.channel.is_closed:
+                    try:
+                        await self.channel.close()
+                    except:
+                        pass
+                        
+                if self.connection and not self.connection.is_closed:
+                    try:
+                        await self.connection.close()
+                    except:
+                        pass
+                
+                # Reset connection objects
+                self.connection = None
+                self.channel = None
+                
+                # Attempt reconnection
+                await self.connect()
+                
+                # Verify the connection worked
+                if self.channel is not None and not self.channel.is_closed:
+                    try:
+                        # Test the channel
+                        await self.channel.get_exchange("", passive=True)
+                        logger.info("Channel reconnection successful")
+                        return True
+                    except Exception as e:
+                        logger.error(f"Channel test failed after reconnection: {e}")
+                
+            except asyncio.CancelledError:
+                logger.warning("Channel reconnection was cancelled")
+                return False
+            except Exception as e:
+                logger.error(f"Failed to ensure channel ready (attempt {attempt + 1}): {e}")
+            
+            # Wait before retry (except on last attempt)
+            if attempt < max_retries - 1:
+                await asyncio.sleep(retry_delay)
+                retry_delay *= 2  # Exponential backoff
+        
+        logger.error(f"Failed to establish channel after {max_retries} attempts")
+        return False
+
+    async def _safe_requeue_message(self, data: dict, context: str = "simulation") -> bool:
+        """Safely requeue a message with proper error handling."""
+        try:
+            # Add delay to prevent immediate retry
+            await asyncio.sleep(5)
+            
+            # Ensure we have a valid channel
+            if not await self._ensure_channel_ready():
+                logger.error(f"[{context.upper()}] Could not establish valid channel for requeue")
+                return False
+            
+            # Prepare message
+            message_body = json.dumps(data).encode()
+            
+            # Get exchange and publish
+            exchange = await self.channel.get_exchange("")
+            await exchange.publish(
+                aio_pika.Message(
+                    body=message_body,
+                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT
+                ),
+                routing_key=self.queue_name
+            )
+            
+            logger.info(f"[{context.upper()}] Successfully requeued job {data['job_id']}")
+            return True
+            
+        except asyncio.CancelledError:
+            logger.warning(f"[{context.upper()}] Requeue operation was cancelled")
+            return False
+        except Exception as e:
+            logger.error(f"[{context.upper()}] Failed to requeue message: {e}")
             return False
     
             
@@ -281,33 +380,19 @@ class SimulationWorker(MQBaseWorker):
             self._commit_scale_failed(job_id, failed_message)
         else:
             # send back to the queue for retries
-            try:
-                await asyncio.sleep(5)
-                data["job_retries"] += 1
-
-                if not self.channel:
-                    await self.connect()
-
-                message_body = json.dumps(data).encode()
-                assert self.channel is not None
-                exchange = await self.channel.get_exchange("")
-                await exchange.publish(
-                    aio_pika.Message(
-                        body=message_body,
-                        delivery_mode=aio_pika.DeliveryMode.PERSISTENT
-                    ),
-                    routing_key=self.queue_name
-                )
-
+            data["job_retries"] += 1
+            
+            success = await self._safe_requeue_message(data, context="scale")
+            
+            if success:
                 logger.info(
                     f"[SCALE] Re-queued job {data['job_id']} "
                     f"(retry {data['job_retries']})"
                 )
-
-            except Exception as e:
-                logger.error(f"[SCALE] Failed to re-queue job: {e}")
-                await self._commit_scale_failed(
-                    data["job_id"],
+            else:
+                logger.error(f"[SCALE] Failed to re-queue job {job_id}")
+                self._commit_scale_failed(
+                    job_id,
                     "Scale operation failed and could not be re-queued"
                 )
 
@@ -946,28 +1031,12 @@ class SimulationWorker(MQBaseWorker):
 
     async def _requeue_message(self, data: dict):
         """Requeue the message when no containers are available."""
-        try:
-            # Add a small delay before requeuing to prevent immediate retry
-            await asyncio.sleep(5)
-            
-            # Ensure we have a channel connection
-            if not self.channel:
-                await self.connect()
-            
-            # Get the default exchange and publish message back to the queue
-            message_body = json.dumps(data)
-            assert self.channel is not None  # Type assertion for linter
-            exchange = await self.channel.get_exchange("")
-            await exchange.publish(
-                aio_pika.Message(
-                    body=message_body.encode(),
-                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT
-                ),
-                routing_key=self.queue_name
-            )
+        success = await self._safe_requeue_message(data, context="simulation")
+        
+        if success:
             logger.info(f"Message for job {data['job_id']} requeued due to no available containers")
-        except Exception as e:
-            logger.error(f"Failed to requeue message: {e}")
+        else:
+            logger.error(f"Failed to requeue message for job {data['job_id']}")
             # If requeuing fails, mark job as failed
             await self._update_job_failed(data['job_id'], "Failed to acquire container and requeue failed")
 
