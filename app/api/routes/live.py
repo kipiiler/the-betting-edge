@@ -1,6 +1,7 @@
 from fastapi import APIRouter, status, HTTPException
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
+from sqlalchemy import func
 from typing import Any, Dict, List
 from datetime import datetime
 
@@ -45,6 +46,7 @@ class JobIdWithPlayers(BaseModel):
     job_id: str
     players: List[str]
     first_game_created_at: datetime
+    is_public: bool
 
 class AllJobIdsResponse(BaseModel):
     """Response model for all job IDs in game logs."""
@@ -101,7 +103,8 @@ def get_all_job_ids():
                     
                     job_id_to_info[game_log.job_id] = {
                         "players": players,
-                        "first_game_created_at": game_log.created_at
+                        "first_game_created_at": game_log.created_at,
+                        "is_public": game_log.is_public
                     }
                 else:
                     # Update earliest creation time if this game was created earlier
@@ -113,7 +116,8 @@ def get_all_job_ids():
                 JobIdWithPlayers(
                     job_id=job_id, 
                     players=info["players"],
-                    first_game_created_at=info["first_game_created_at"]
+                    first_game_created_at=info["first_game_created_at"],
+                    is_public=info["is_public"]
                 )
                 for job_id, info in job_id_to_info.items()
             ]
@@ -241,3 +245,56 @@ def get_game_data(game_id: str):
             job_id=game_log_record.job_id or "",
             game_data=game_log_record.game_data
         )
+
+@router.get(
+    "/public-job-ids",
+    summary="Retrieve all public job IDs (all logs are public) with players and creation time",
+    response_model=AllJobIdsResponse,
+    status_code=status.HTTP_200_OK
+)
+def get_public_job_ids():
+    """
+    Returns all job IDs where every log is public,
+    including players and first_game_created_at (same format as /job-ids).
+    """
+    with Session(engine) as session:
+        try:
+            # Get job IDs where all logs are public
+            rows = session.exec(
+                select(
+                    GameLog.job_id,
+                    func.min(GameLog.created_at).label("first_game_created_at")
+                )
+                .where(GameLog.job_id != None)
+                .group_by(GameLog.job_id)
+                .having(func.bool_and(GameLog.is_public))  # Only jobs where all logs are public
+            ).all()
+
+            if not rows:
+                return AllJobIdsResponse(message="No public jobs found", jobs=[])
+
+            jobs = []
+            for job_id, first_game_created_at in rows:
+                # Get one log for this job to extract players
+                log = session.exec(
+                    select(GameLog).where(GameLog.job_id == job_id).limit(1)
+                ).first()
+
+                players = []
+                if log and "playerIdToUsername" in log.game_data and isinstance(log.game_data["playerIdToUsername"], dict):
+                    players = list(log.game_data["playerIdToUsername"].values())
+
+                jobs.append(JobIdWithPlayers(
+                    job_id=job_id,
+                    players=players,
+                    first_game_created_at=first_game_created_at,
+                    is_public=True 
+                ))
+
+            return AllJobIdsResponse(
+                message=f"Retrieved {len(jobs)} public jobs successfully",
+                jobs=jobs
+            )
+
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Error retrieving public jobs: {str(e)}")
