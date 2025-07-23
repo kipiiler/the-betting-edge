@@ -96,7 +96,7 @@ def get_scaling_jobs(user: User = Depends(require_admin), session: Session = Dep
 def get_sim_admin_jobs(user: User = Depends(require_admin), session: Session = Depends(get_session)):
     res = session.exec(
         select(Job).where(
-            (Job.tag == JobType.SIM_ADMIN) | (Job.tag == None)
+            (Job.tag == JobType.SIM_ADMIN)
         )
     ).all()
     
