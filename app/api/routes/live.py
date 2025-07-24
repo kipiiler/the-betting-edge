@@ -141,7 +141,8 @@ def get_all_job_ids():
     summary="Retrieve all game IDs related to a specific job",
     response_model=JobGamesResponse,
     status_code=status.HTTP_200_OK,
-    responses={404: {"model": ErrorResponse}},
+    responses={404: {"model": ErrorResponse},
+               403: {"model": ErrorResponse}},
 )
 def get_job_games(job_id: str):
     """
@@ -156,6 +157,15 @@ def get_job_games(job_id: str):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No games found for job ID '{job_id}'."
             )
+        
+        # check whether game ID is public
+        public_check = session.exec(
+                select(func.bool_and(GameLog.is_public))
+                .where(GameLog.job_id == job_id)
+            ).first()
+        
+        if not public_check:
+            raise HTTPException(status_code=403, detail="This job is private and cannot be accessed.")
         
         # Extract game info (id and game_uuid)
         games = [
@@ -222,7 +232,8 @@ def get_all_games():
     summary="Retrieve game data by game ID",
     response_model=GameDataResponse,
     status_code=status.HTTP_200_OK,
-    responses={404: {"model": ErrorResponse}},
+    responses={404: {"model": ErrorResponse},
+               403: {"model": ErrorResponse}},
 )
 def get_game_data(game_id: str):
     """
@@ -236,6 +247,12 @@ def get_game_data(game_id: str):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Game with ID '{game_id}' not found."
+            )
+
+        if not game_log_record.is_public:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This game is private and cannot be accessed."
             )
         
         return GameDataResponse(
@@ -304,6 +321,7 @@ def get_public_job_ids():
     summary="Get user performance (finalDelta) for each game in a job, sorted by game_uuid",
     response_model=Dict[str, List[int]],
     status_code=status.HTTP_200_OK,
+    responses={403: {"model": ErrorResponse}}
 )
 def get_user_performance_for_job(job_id: str):
     """
@@ -315,6 +333,16 @@ def get_user_performance_for_job(job_id: str):
         game_logs = session.exec(select(GameLog).where(GameLog.job_id == job_id)).all()
         if not game_logs:
             raise HTTPException(status_code=404, detail=f"No games found for job ID '{job_id}'.")
+        
+        # check whether game ID is public
+        public_check = session.exec(
+                select(func.bool_and(GameLog.is_public))
+                .where(GameLog.job_id == job_id)
+            ).first()
+        
+        if not public_check:
+            raise HTTPException(status_code=403, detail="This job is private and cannot be accessed.")
+        
         # Sort by game_uuid as int if possible, else as string
         def parse_game_uuid(g):
             try:
