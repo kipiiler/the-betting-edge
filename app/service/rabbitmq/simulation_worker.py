@@ -716,7 +716,7 @@ class SimulationWorker(MQBaseWorker):
         
         # Teardown -----------------------------------------------------        
         logger.info("Cleaning up containers...")
-        # self._cleanup_containers(containers)
+        self._cleanup_containers(containers)
 
         # Release container back to pool
         self.docker_pool_manager.release_container(port, self.worker_id)

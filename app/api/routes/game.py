@@ -351,6 +351,13 @@ async def delete_job(
         job_username = job.username
         job_status = job.status.value
 
+        # If job is sim_admin, delete all related game logs
+        if job.tag == JobType.SIM_ADMIN:
+            logs = session.exec(select(GameLog).where(GameLog.job_id == job_id)).all()
+            for log in logs:
+                session.delete(log)
+            logger.info(f"Deleted {len(logs)} game logs related to job {job_id}")
+
         # Delete the job
         session.delete(job)
         session.commit()
