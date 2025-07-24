@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlmodel import Session, select, func
+from sqlmodel import Session, select, func, update
 from app.models.user import User
 from app.models.submission import Submission
 from app.models.leaderboard import LeaderBoard
 from app.models.job import Job, JobType
+from app.models.game import GameLog
 from app.middleware.auth import require_admin
 from app.service.db.postgres import engine
 
@@ -96,8 +97,52 @@ def get_scaling_jobs(user: User = Depends(require_admin), session: Session = Dep
 def get_sim_admin_jobs(user: User = Depends(require_admin), session: Session = Depends(get_session)):
     res = session.exec(
         select(Job).where(
-            (Job.tag == JobType.SIM_ADMIN) | (Job.tag == None)
+            (Job.tag == JobType.SIM_ADMIN)
         )
     ).all()
     
     return res if res else [] 
+
+@router.post("/toggle-job-public/{job_id}")
+def toggle_job_public(
+    job_id: str,
+    user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    """
+    Toggle job public status.
+    """
+    # Check if job exists
+    job_exists = session.exec(select(Job).where(Job.id == job_id)).first()
+    if not job_exists:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+
+    # Get current public status by checking first log for this job
+    first_log = session.exec(
+        select(GameLog).where(GameLog.job_id == job_id)
+    ).first()
+    if not first_log:
+        raise HTTPException(status_code=404, detail=f"No logs found for job '{job_id}'")
+
+    # Flip status
+    new_status = not first_log.is_public
+
+    # Bulk update all logs
+    session.exec(
+        update(GameLog)
+        .where(GameLog.job_id == job_id)
+        .values(is_public=new_status)
+    )
+    session.commit()
+
+    # Count logs affected
+    log_count = session.exec(
+        select(func.count()).select_from(GameLog).where(GameLog.job_id == job_id)
+    ).one()
+
+    return {
+        "message": f"Toggled job '{job_id}' to {'PUBLIC' if new_status else 'PRIVATE'}",
+        "job_id": job_id,
+        "is_public": new_status,
+        "affected_logs": log_count
+    }

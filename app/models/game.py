@@ -1,7 +1,7 @@
 import enum
 import uuid
 from sqlmodel import Field, SQLModel, Session, Relationship
-from sqlalchemy import Column
+from sqlalchemy import Column, Boolean, false
 from sqlalchemy.dialects.postgresql import JSONB
 import datetime
 from typing import Optional, TYPE_CHECKING
@@ -23,3 +23,4 @@ class GameLog(SQLModel, table=True):
     created_at: datetime.datetime = Field(default_factory=datetime.datetime.utcnow, nullable=False)
     job_id: Optional[str] = Field(default=None, foreign_key="job.id", index=True)
     job: Optional["Job"] = Relationship(back_populates="game_logs")
+    is_public: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
