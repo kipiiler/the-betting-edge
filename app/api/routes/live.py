@@ -298,3 +298,40 @@ def get_public_job_ids():
 
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Error retrieving public jobs: {str(e)}")
+
+@router.get(
+    "/job/{job_id}/user-performance",
+    summary="Get user performance (finalDelta) for each game in a job, sorted by game_uuid",
+    response_model=Dict[str, List[int]],
+    status_code=status.HTTP_200_OK,
+)
+def get_user_performance_for_job(job_id: str):
+    """
+    For a given job_id, return a mapping of each user to a list of their finalDelta values (one per game, sorted by game_uuid).
+    Output: {user: [finalDelta, ...]}
+    """
+    with Session(engine) as session:
+        # Get all game logs for this job, sorted by game_uuid (as int if possible)
+        game_logs = session.exec(select(GameLog).where(GameLog.job_id == job_id)).all()
+        if not game_logs:
+            raise HTTPException(status_code=404, detail=f"No games found for job ID '{job_id}'.")
+        # Sort by game_uuid as int if possible, else as string
+        def parse_game_uuid(g):
+            try:
+                return int(g.game_uuid)
+            except Exception:
+                return g.game_uuid
+        game_logs.sort(key=parse_game_uuid)
+        # Build user -> [finalDelta, ...] map
+        user_performance = {}
+        for log in game_logs:
+            game_data = log.game_data
+            # Get playerIdToUsername and finalDelta
+            player_id_to_username = game_data.get("playerIdToUsername", {})
+            final_delta = game_data.get("playerMoney", {}).get("finalDelta", {})
+            for player_id, username in player_id_to_username.items():
+                delta = final_delta.get(player_id)
+                if username not in user_performance:
+                    user_performance[username] = []
+                user_performance[username].append(delta)
+        return user_performance
