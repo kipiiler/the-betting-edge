@@ -43,4 +43,6 @@ class Settings(BaseSettings):
     DOCKER_POOL_MAX_RETRIES: int = 3  # Max retries when no containers available
     SCALE_DOCKER_MAX_RETRIES: int = 3
 
+    SAFE_EXEC_TIMEOUT: int = 60 * 60 # 1 hour
+
 settings = Settings()

@@ -617,7 +617,7 @@ class SimulationWorker(MQBaseWorker):
                 logger.info(f"Executing user bot: {exec_command}")
                 
                 # Use timeout protection for user bot execution
-                temp_task = asyncio.create_task(self._safe_exec_run(user_container, exec_command, timeout_seconds = 60))
+                temp_task = asyncio.create_task(self._safe_exec_run(user_container, exec_command, timeout_seconds = settings.SAFE_EXEC_TIMEOUT))
                 tasks[username] = temp_task
             
             # Track user bot status
