@@ -437,6 +437,7 @@ class SimulationWorker(MQBaseWorker):
         """
 
         print(f"Running simulation for job ID: {data['job_id']}")
+        logger.info(f"Received data from queue: {data}")
         
         # Block message during scaling
         if self.docker_pool_manager.redis_client.exists(self.docker_pool_manager.SCALING_LOCK_KEY):
@@ -447,6 +448,10 @@ class SimulationWorker(MQBaseWorker):
         job_id = data['job_id']
         users_list = data['users_list']
         num_rounds = data.get('num_rounds', 6)
+        blind = data.get('blind', None)
+        blind_multiplier = data.get('blind_multiplier', None)
+        blind_increase_interval = data.get('blind_increase_interval', None)
+        logger.info(f"Extracted parameters: blind={blind}, blind_multiplier={blind_multiplier}, blind_increase_interval={blind_increase_interval}")
         logger.info(f"Worker {self.name} processing job {job_id} to run {num_rounds} rounds between users: {users_list}")
 
         # Update the job db status to running --------------------------
@@ -539,11 +544,24 @@ class SimulationWorker(MQBaseWorker):
         # Start the game on the acquired container
         logger.info("Starting game on acquired container...")
         try:
+            logger.info(f"Blind parameters: blind={blind}, blind_multiplier={blind_multiplier}, blind_increase_interval={blind_increase_interval}")
             exec_command = f"python main.py --port={port} --sim --players={len(users_list)} --sim-rounds={num_rounds}"
+            if blind is not None:
+                exec_command += f" --blind={blind}"
+                logger.info(f"Added blind parameter: {blind}")
+            if blind_multiplier is not None:
+                exec_command += f" --blind-multiplier={blind_multiplier}"
+                logger.info(f"Added blind_multiplier parameter: {blind_multiplier}")
+            if blind_increase_interval is not None:
+                exec_command += f" --blind-increase-interval={blind_increase_interval}"
+                logger.info(f"Added blind_increase_interval parameter: {blind_increase_interval}")
+            
             container = self.docker_pool_manager.docker_service._get_container(game_server_name)
             if container:
-                container.exec_run(exec_command, detach=True)
-                logger.info(f"Game started on container {game_server_name} for {num_rounds} rounds.")
+                logger.info(f"Final command to execute: {exec_command}")
+                result = container.exec_run(exec_command, detach=True)
+                logger.info(f"Exec_run result: {result}")
+                logger.info(f"Game started on container {game_server_name} for {num_rounds} rounds with command: {exec_command}")
             else:
                 raise Exception("Container not found after acquisition")
         except Exception as e:
@@ -698,7 +716,7 @@ class SimulationWorker(MQBaseWorker):
         
         # Teardown -----------------------------------------------------        
         logger.info("Cleaning up containers...")
-        self._cleanup_containers(containers)
+        # self._cleanup_containers(containers)
 
         # Release container back to pool
         self.docker_pool_manager.release_container(port, self.worker_id)
