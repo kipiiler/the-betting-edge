@@ -545,7 +545,7 @@ class SimulationWorker(MQBaseWorker):
         logger.info("Starting game on acquired container...")
         try:
             logger.info(f"Blind parameters: blind={blind}, blind_multiplier={blind_multiplier}, blind_increase_interval={blind_increase_interval}")
-            exec_command = f"python main.py --port={port} --sim --players={len(users_list)} --sim-rounds={num_rounds}"
+            exec_command = f"python main.py --port={port} --sim --players={len(users_list)} --sim-rounds={num_rounds} --log-file=/app/output/game.log"
             if blind is not None:
                 exec_command += f" --blind={blind}"
                 logger.info(f"Added blind parameter: {blind}")
@@ -617,19 +617,20 @@ class SimulationWorker(MQBaseWorker):
                 logger.info(f"Executing user bot: {exec_command}")
                 
                 # Use timeout protection for user bot execution
-                temp_task = asyncio.create_task(self._safe_exec_run(user_container, exec_command, timeout_seconds = settings.SAFE_EXEC_TIMEOUT))
-                tasks[username] = temp_task
+                # temp_task = asyncio.create_task(self._safe_exec_run(user_container, exec_command, timeout_seconds = settings.SAFE_EXEC_TIMEOUT))
+                # tasks[username] = temp_task
+                user_container.exec_run(exec_command, detach=True)
             
-            # Track user bot status
-            for username, task in tasks.items():
-                try:
-                    exit_code, output = await task
-                    if exit_code != 0:
-                        logger.error(f"User bot execution failed for {username}: {output}")
-                    else:
-                        logger.info(f"User bot executed successfully for {username}")
-                except Exception as e:
-                    logger.error(f"Error awaiting user bot execution for {username}: {e}")
+            # # Track user bot status
+            # for username, task in tasks.items():
+            #     try:
+            #         exit_code, output = await task
+            #         if exit_code != 0:
+            #             logger.error(f"User bot execution failed for {username}: {output}")
+            #         else:
+            #             logger.info(f"User bot executed successfully for {username}")
+            #     except Exception as e:
+            #         logger.error(f"Error awaiting user bot execution for {username}: {e}")
 
         except Exception as e:
             logger.error(f"User container setup failed: {e}")
