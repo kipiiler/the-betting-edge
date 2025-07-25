@@ -43,4 +43,7 @@ class Settings(BaseSettings):
     DOCKER_POOL_MAX_RETRIES: int = 3  # Max retries when no containers available
     SCALE_DOCKER_MAX_RETRIES: int = 3
 
+    # Tournament 2025
+    TOURNAMENT_2025_tag: str = "tournament_2025"
+
 settings = Settings()

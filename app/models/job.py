@@ -45,3 +45,4 @@ class Job(SQLModel, table=True):
 
     user: Optional["User"] = Relationship(back_populates="jobs")
     game_logs: List["GameLog"] = Relationship(back_populates="job")
+    tournaments_2025_added: bool = Field(default=False)
