@@ -7,6 +7,8 @@ from app.models.job import Job, JobType
 from app.models.game import GameLog
 from app.middleware.auth import require_admin
 from app.service.db.postgres import engine
+from app.config.setting import settings
+import json
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -145,4 +147,125 @@ def toggle_job_public(
         "job_id": job_id,
         "is_public": new_status,
         "affected_logs": log_count
+    }
+
+@router.get("/2025-job-status/{job_id}")
+def get_2025_added(job_id: str, user: User = Depends(require_admin), session: Session = Depends(get_session)):
+    job = session.exec(select(Job).where(Job.id == job_id)).first()
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    return  {
+        "job_id": job_id,
+        "tournaments_2025_added": job.tournaments_2025_added
+    }
+
+@router.post("/process-tournament-2025-job/{job_id}")
+def process_tournament_2025_job(
+    job_id: str,
+    user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    # Fetch job
+    job = session.exec(select(Job).where(Job.id == job_id)).first()
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    if job.tag != JobType.SIM_ADMIN:
+        raise HTTPException(status_code=400, detail="Job is not SIM_ADMIN")
+    if job.tournaments_2025_added:
+        raise HTTPException(status_code=400, detail="Job already processed for tournament 2025")
+    if not job.result_data:
+        raise HTTPException(status_code=400, detail="Job result_data is empty")
+
+    try:
+        result = json.loads(job.result_data)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid result_data format: {e}")
+
+    updated = []
+    created = []
+    for username, score in result.items():
+        # Check user exists
+        user_obj = session.exec(select(User).where(User.username == username)).first()
+        if not user_obj:
+            continue  # skip unknown users
+        # Check for existing leaderboard entry for this user/tag
+        entry = session.exec(
+            select(LeaderBoard).where(
+                (LeaderBoard.username == username) & (LeaderBoard.tag == settings.TOURNAMENT_2025_TAG)
+            )
+        ).first()
+        if entry:
+            entry.score += score
+            session.add(entry)
+            updated.append(username)
+        else:
+            new_entry = LeaderBoard(
+                username=username,
+                score=score,
+                tag=settings.TOURNAMENT_2025_TAG
+            )
+            session.add(new_entry)
+            created.append(username)
+    # Mark job as processed
+    job.tournaments_2025_added = True
+    session.add(job)
+    session.commit()
+    return {
+        "message": "Processed tournament 2025 leaderboard for job.",
+        "job_id": job_id,
+        "updated": updated,
+        "created": created
+    }
+
+@router.post("/delete-tournament-2025-job/{job_id}")
+def delete_tournament_2025_job(
+    job_id: str,
+    user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    # Fetch job
+    job = session.exec(select(Job).where(Job.id == job_id)).first()
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    if job.tag != JobType.SIM_ADMIN:
+        raise HTTPException(status_code=400, detail="Job is not SIM_ADMIN")
+    if not job.tournaments_2025_added:
+        raise HTTPException(status_code=400, detail="Job has not been processed for tournament 2025 (cannot remove)")
+    if not job.result_data:
+        raise HTTPException(status_code=400, detail="Job result_data is empty")
+
+    try:
+        result = json.loads(job.result_data)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid result_data format: {e}")
+
+    updated = []
+    skipped = []
+    for username, score in result.items():
+        # Check user exists
+        user_obj = session.exec(select(User).where(User.username == username)).first()
+        if not user_obj:
+            skipped.append(username)
+            continue  # skip unknown users
+        # Check for existing leaderboard entry for this user/tag
+        entry = session.exec(
+            select(LeaderBoard).where(
+                (LeaderBoard.username == username) & (LeaderBoard.tag == settings.TOURNAMENT_2025_TAG)
+            )
+        ).first()
+        if entry:
+            entry.score -= score
+            session.add(entry)
+            updated.append(username)
+        else:
+            skipped.append(username)
+    # After successful removal, set job.tournaments_2025_added to False
+    job.tournaments_2025_added = False
+    session.add(job)
+    session.commit()
+    return {
+        "message": "Removed tournament 2025 leaderboard scores for job and marked job as not added.",
+        "job_id": job_id,
+        "updated": updated,
+        "skipped": skipped
     }
