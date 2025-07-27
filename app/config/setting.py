@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     WORKER_RETRY_COUNT: int = 3
     WORKER_RETRY_DELAY: int = 5  # seconds
 
-    GAME_RUN_TIMEOUT: int = 60*60*1.2  # seconds (1 hour)
+    GAME_RUN_TIMEOUT: int = 60*60*2  # seconds (2 hours)
 
     MAX_JOB_RUNNING_PER_USER: int = 2
 
@@ -43,6 +43,6 @@ class Settings(BaseSettings):
     DOCKER_POOL_MAX_RETRIES: int = 3  # Max retries when no containers available
     SCALE_DOCKER_MAX_RETRIES: int = 3
 
-    SAFE_EXEC_TIMEOUT: int = 60 * 60 *1.2 # 1 hour
+    SAFE_EXEC_TIMEOUT: int = 60 * 60 *2 # 2 hours
 
 settings = Settings()

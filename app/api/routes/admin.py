@@ -146,3 +146,42 @@ def toggle_job_public(
         "is_public": new_status,
         "affected_logs": log_count
     }
+
+@router.get("/user-final-submission/{username}")
+def get_user_final_submission(
+    username: str,
+    user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    """
+    Check if a user has a final submission and return the file information.
+    """
+    # Check if user exists
+    target_user = session.exec(select(User).where(User.username == username)).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Get the final submission for the user
+    final_submission = session.exec(
+        select(Submission).where(
+            Submission.username == username,
+            Submission.final == True
+        )
+    ).first()
+
+    if not final_submission:
+        return {
+            "username": username,
+            "has_final_submission": False,
+            "message": f"User '{username}' does not have a final submission"
+        }
+
+    return {
+        "username": username,
+        "has_final_submission": True,
+        "submission_id": final_submission.id,
+        "player_file": final_submission.player_file,
+        "package_file": final_submission.package_file,
+        "created_at": final_submission.created_at.isoformat(),
+        "message": f"User '{username}' has a final submission"
+    }
