@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     WORKER_RETRY_COUNT: int = 3
     WORKER_RETRY_DELAY: int = 5  # seconds
 
-    GAME_RUN_TIMEOUT: int = 180  # seconds
+    GAME_RUN_TIMEOUT: int = 60*60*2  # seconds (2 hours)
 
     MAX_JOB_RUNNING_PER_USER: int = 2
 
@@ -37,11 +37,13 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
     VERIFIED_TOKEN_TTL: int = 30*60
     # Docker Pool Management Settings
-    DOCKER_POOL_SIZE: int = 8  # Number of idle game server containers to maintain
+    DOCKER_POOL_SIZE: int = 3  # Number of idle game server containers to maintain
     DOCKER_POOL_MONITOR_INTERVAL: int = 30  # Seconds between pool health checks
     DOCKER_CONTAINER_ACQUISITION_TIMEOUT: int = 30  # Seconds to wait for available container
     DOCKER_POOL_MAX_RETRIES: int = 3  # Max retries when no containers available
     SCALE_DOCKER_MAX_RETRIES: int = 3
+
+    SAFE_EXEC_TIMEOUT: int = 60 * 60 *2 # 2 hours
 
     # Tournament 2025
     TOURNAMENT_2025_TAG: str = "tournament_2025"

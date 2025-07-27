@@ -227,7 +227,7 @@ class SimulationWorker(MQBaseWorker):
         """
         try:
             with self.docker_pool_manager._acquire_scaling_lock():
-                logger.info("Scaling lock acquried")
+                logger.info("Scaling lock acquired")
 
                 job_id = data['job_id']
                 target_size = data['target_size']
@@ -247,7 +247,7 @@ class SimulationWorker(MQBaseWorker):
 
                         try: 
                             session.commit()
-                            logger.info("Commit succceeded")
+                            logger.info("Commit succeeded")
                             session.refresh(job)
                         except Exception as e:
                             logger.error(f"❌ Commit failed: {e}")
@@ -264,7 +264,7 @@ class SimulationWorker(MQBaseWorker):
                 if (total_containers == target_size):
                     # No Scale
                     logger.info("No scaling needed, pool already at target size")
-                    self._commit_scale_finished(job_id, "Pool already at target size")
+                    await self._commit_scale_finished(job_id, "Pool already at target size")
                     return
                 elif (target_size > total_containers):
                     # Scale up
@@ -277,7 +277,7 @@ class SimulationWorker(MQBaseWorker):
                     await self._scale_down_docker(data, total_containers)
         except Exception as e:
             logger.warning(f"Skipped scaling job: {e}")
-            self._commit_scale_failed(data["job_id"], str(e))
+            await self._commit_scale_failed(data["job_id"], str(e))
         
     
     async def _scale_up_docker(self, data: dict, total_containers: int):
@@ -295,7 +295,7 @@ class SimulationWorker(MQBaseWorker):
                     raise Exception("add_container_to_pool failed")
             
             logger.info("Scale-up finished, committing success")
-            self._commit_scale_finished(job_id, "Scale up completed successfully.")
+            await self._commit_scale_finished(job_id, "Scale up completed successfully.")
             return
 
         except Exception as e:
@@ -323,7 +323,7 @@ class SimulationWorker(MQBaseWorker):
             idle_containers = self.docker_pool_manager._get_pool_containers()
             for container in idle_containers:
                 if to_remove_count == 0:
-                    self._commit_scale_finished(job_id, "Scale down completed successfully.")
+                    await self._commit_scale_finished(job_id, "Scale down completed successfully.")
                     return
                 
                 logger.info(f"Removing idle {container.container_name}")
@@ -335,13 +335,13 @@ class SimulationWorker(MQBaseWorker):
         # Remove active containers if needed
         try:
             if (to_remove_count == 0):
-                self._commit_scale_finished(job_id, "Scale down completed successfully.")
+                await self._commit_scale_finished(job_id, "Scale down completed successfully.")
                 return
             elif (to_remove_count > 0):
                 active_containers = self.docker_pool_manager._get_active_containers()
                 for container in active_containers:
                     if to_remove_count == 0:
-                        self._commit_scale_finished(job_id, "Scale down completed successfully.")
+                        await self._commit_scale_finished(job_id, "Scale down completed successfully.")
                         return
                     
                     game_status = self.docker_pool_manager.docker_service.check_game_container_status(container.port, sim=self.sim_mode)
@@ -357,7 +357,7 @@ class SimulationWorker(MQBaseWorker):
             logger.error(f"Error removing active containers: {e}")
         
         if (to_remove_count == 0):
-            self._commit_scale_finished(job_id, "Scale down completed successfully.")
+            await self._commit_scale_finished(job_id, "Scale down completed successfully.")
             return
         elif (to_remove_count > 0):
             await self._requeue_scale_job(data)
@@ -377,7 +377,7 @@ class SimulationWorker(MQBaseWorker):
                             Scaling failed after {settings.SCALE_DOCKER_MAX_RETRIES} retries.
                             Target size: {target_size}, Current size: {curr_total_container}.
                             """
-            self._commit_scale_failed(job_id, failed_message)
+            await self._commit_scale_failed(job_id, failed_message)
         else:
             # send back to the queue for retries
             data["job_retries"] += 1
@@ -396,7 +396,7 @@ class SimulationWorker(MQBaseWorker):
                     "Scale operation failed and could not be re-queued"
                 )
 
-    def _commit_scale_finished(self, job_id: int, message: str): 
+    async def _commit_scale_finished(self, job_id: int, message: str): 
         """
             Set job DB to finished
         """
@@ -412,7 +412,7 @@ class SimulationWorker(MQBaseWorker):
             logger.error(f"❌ Outer DB error: {e}")
             traceback.print_exc()
     
-    def _commit_scale_failed(self, job_id: int, message: str): 
+    async def _commit_scale_failed(self, job_id: int, message: str): 
         """
             Set job DB to failed
         """
@@ -437,6 +437,7 @@ class SimulationWorker(MQBaseWorker):
         """
 
         print(f"Running simulation for job ID: {data['job_id']}")
+        logger.info(f"Received data from queue: {data}")
         
         # Block message during scaling
         if self.docker_pool_manager.redis_client.exists(self.docker_pool_manager.SCALING_LOCK_KEY):
@@ -447,6 +448,10 @@ class SimulationWorker(MQBaseWorker):
         job_id = data['job_id']
         users_list = data['users_list']
         num_rounds = data.get('num_rounds', 6)
+        blind = data.get('blind', None)
+        blind_multiplier = data.get('blind_multiplier', None)
+        blind_increase_interval = data.get('blind_increase_interval', None)
+        logger.info(f"Extracted parameters: blind={blind}, blind_multiplier={blind_multiplier}, blind_increase_interval={blind_increase_interval}")
         logger.info(f"Worker {self.name} processing job {job_id} to run {num_rounds} rounds between users: {users_list}")
 
         # Update the job db status to running --------------------------
@@ -539,11 +544,24 @@ class SimulationWorker(MQBaseWorker):
         # Start the game on the acquired container
         logger.info("Starting game on acquired container...")
         try:
-            exec_command = f"python main.py --port={port} --sim --players={len(users_list)} --sim-rounds={num_rounds}"
+            logger.info(f"Blind parameters: blind={blind}, blind_multiplier={blind_multiplier}, blind_increase_interval={blind_increase_interval}")
+            exec_command = f"python main.py --port={port} --sim --players={len(users_list)} --sim-rounds={num_rounds} --log-file=/app/output/game.log"
+            if blind is not None:
+                exec_command += f" --blind={blind}"
+                logger.info(f"Added blind parameter: {blind}")
+            if blind_multiplier is not None:
+                exec_command += f" --blind-multiplier={blind_multiplier}"
+                logger.info(f"Added blind_multiplier parameter: {blind_multiplier}")
+            if blind_increase_interval is not None:
+                exec_command += f" --blind-increase-interval={blind_increase_interval}"
+                logger.info(f"Added blind_increase_interval parameter: {blind_increase_interval}")
+            
             container = self.docker_pool_manager.docker_service._get_container(game_server_name)
             if container:
-                container.exec_run(exec_command, detach=True)
-                logger.info(f"Game started on container {game_server_name} for {num_rounds} rounds.")
+                logger.info(f"Final command to execute: {exec_command}")
+                result = container.exec_run(exec_command, detach=True)
+                logger.info(f"Exec_run result: {result}")
+                logger.info(f"Game started on container {game_server_name} for {num_rounds} rounds with command: {exec_command}")
             else:
                 raise Exception("Container not found after acquisition")
         except Exception as e:
@@ -599,19 +617,20 @@ class SimulationWorker(MQBaseWorker):
                 logger.info(f"Executing user bot: {exec_command}")
                 
                 # Use timeout protection for user bot execution
-                temp_task = asyncio.create_task(self._safe_exec_run(user_container, exec_command, timeout_seconds = 60))
-                tasks[username] = temp_task
+                # temp_task = asyncio.create_task(self._safe_exec_run(user_container, exec_command, timeout_seconds = settings.SAFE_EXEC_TIMEOUT))
+                # tasks[username] = temp_task
+                user_container.exec_run(exec_command, detach=True)
             
-            # Track user bot status
-            for username, task in tasks.items():
-                try:
-                    exit_code, output = await task
-                    if exit_code != 0:
-                        logger.error(f"User bot execution failed for {username}: {output}")
-                    else:
-                        logger.info(f"User bot executed successfully for {username}")
-                except Exception as e:
-                    logger.error(f"Error awaiting user bot execution for {username}: {e}")
+            # # Track user bot status
+            # for username, task in tasks.items():
+            #     try:
+            #         exit_code, output = await task
+            #         if exit_code != 0:
+            #             logger.error(f"User bot execution failed for {username}: {output}")
+            #         else:
+            #             logger.info(f"User bot executed successfully for {username}")
+            #     except Exception as e:
+            #         logger.error(f"Error awaiting user bot execution for {username}: {e}")
 
         except Exception as e:
             logger.error(f"User container setup failed: {e}")

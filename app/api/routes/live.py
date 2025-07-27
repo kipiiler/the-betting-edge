@@ -141,7 +141,8 @@ def get_all_job_ids():
     summary="Retrieve all game IDs related to a specific job",
     response_model=JobGamesResponse,
     status_code=status.HTTP_200_OK,
-    responses={404: {"model": ErrorResponse}},
+    responses={404: {"model": ErrorResponse},
+               403: {"model": ErrorResponse}},
 )
 def get_job_games(job_id: str):
     """
@@ -156,6 +157,15 @@ def get_job_games(job_id: str):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No games found for job ID '{job_id}'."
             )
+        
+        # check whether game ID is public
+        public_check = session.exec(
+                select(func.bool_and(GameLog.is_public))
+                .where(GameLog.job_id == job_id)
+            ).first()
+        
+        if not public_check:
+            raise HTTPException(status_code=403, detail="This job is private and cannot be accessed.")
         
         # Extract game info (id and game_uuid)
         games = [
@@ -222,7 +232,8 @@ def get_all_games():
     summary="Retrieve game data by game ID",
     response_model=GameDataResponse,
     status_code=status.HTTP_200_OK,
-    responses={404: {"model": ErrorResponse}},
+    responses={404: {"model": ErrorResponse},
+               403: {"model": ErrorResponse}},
 )
 def get_game_data(game_id: str):
     """
@@ -236,6 +247,12 @@ def get_game_data(game_id: str):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Game with ID '{game_id}' not found."
+            )
+
+        if not game_log_record.is_public:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This game is private and cannot be accessed."
             )
         
         return GameDataResponse(
@@ -298,3 +315,51 @@ def get_public_job_ids():
 
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Error retrieving public jobs: {str(e)}")
+
+@router.get(
+    "/job/{job_id}/user-performance",
+    summary="Get user performance (finalDelta) for each game in a job, sorted by game_uuid",
+    response_model=Dict[str, List[int]],
+    status_code=status.HTTP_200_OK,
+    responses={403: {"model": ErrorResponse}}
+)
+def get_user_performance_for_job(job_id: str):
+    """
+    For a given job_id, return a mapping of each user to a list of their finalDelta values (one per game, sorted by game_uuid).
+    Output: {user: [finalDelta, ...]}
+    """
+    with Session(engine) as session:
+        # Get all game logs for this job, sorted by game_uuid (as int if possible)
+        game_logs = session.exec(select(GameLog).where(GameLog.job_id == job_id)).all()
+        if not game_logs:
+            raise HTTPException(status_code=404, detail=f"No games found for job ID '{job_id}'.")
+        
+        # check whether game ID is public
+        public_check = session.exec(
+                select(func.bool_and(GameLog.is_public))
+                .where(GameLog.job_id == job_id)
+            ).first()
+        
+        if not public_check:
+            raise HTTPException(status_code=403, detail="This job is private and cannot be accessed.")
+        
+        # Sort by game_uuid as int if possible, else as string
+        def parse_game_uuid(g):
+            try:
+                return int(g.game_uuid)
+            except Exception:
+                return g.game_uuid
+        game_logs.sort(key=parse_game_uuid)
+        # Build user -> [finalDelta, ...] map
+        user_performance = {}
+        for log in game_logs:
+            game_data = log.game_data
+            # Get playerIdToUsername and finalDelta
+            player_id_to_username = game_data.get("playerIdToUsername", {})
+            final_delta = game_data.get("playerMoney", {}).get("finalDelta", {})
+            for player_id, username in player_id_to_username.items():
+                delta = final_delta.get(player_id)
+                if username not in user_performance:
+                    user_performance[username] = []
+                user_performance[username].append(delta)
+        return user_performance

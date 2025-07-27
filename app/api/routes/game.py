@@ -351,6 +351,13 @@ async def delete_job(
         job_username = job.username
         job_status = job.status.value
 
+        # If job is sim_admin, delete all related game logs
+        if job.tag == JobType.SIM_ADMIN:
+            logs = session.exec(select(GameLog).where(GameLog.job_id == job_id)).all()
+            for log in logs:
+                session.delete(log)
+            logger.info(f"Deleted {len(logs)} game logs related to job {job_id}")
+
         # Delete the job
         session.delete(job)
         session.commit()
@@ -376,17 +383,20 @@ async def delete_job(
 async def async_run_user_simulation(
     users_list: List[str] = Body(...),
     num_rounds: int = Body(default=6),
+    blind: int = Body(default=4, description="Initial blind amount (optional)"),
+    blind_multiplier: float = Body(default=1.0, description="Blind multiplier (optional)"),
+    blind_increase_interval: int = Body(default=1, description="Blind increase interval (optional)"),
     user: User = Depends(require_admin)
 ):
     """
         Queue a run between 6 users.
         Users in the list must be valid and must have final submission.
+        Optionally specify blind, blind_multiplier, and blind_increase_interval for the game server.
     """
 
     # Check num of users in the list to be a maximum of 6
     if len(users_list) != settings.NUM_PLAYERS_PER_GAME:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Must have 6 users in users_list")
-
 
     # Check whether all users is valid
     with Session(engine) as session:
@@ -399,7 +409,6 @@ async def async_run_user_simulation(
             if not temp_sub:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Final submission for user {username} not found")
 
-
     # Create the job and add it to the DB
     job_id = str(uuid.uuid4())
     with Session(engine) as session:
@@ -409,15 +418,23 @@ async def async_run_user_simulation(
         
     # send the job to the queue
     producer = MQProducer()
+    message = {
+        "job_id": job_id,
+        "username": user.username,
+        "users_list": users_list,
+        "num_rounds": num_rounds,
+        "type": SimulationMessageType.RUN_USER.value,
+    }
+    if blind is not None:
+        message["blind"] = blind
+    if blind_multiplier is not None:
+        message["blind_multiplier"] = blind_multiplier
+    if blind_increase_interval is not None:
+        message["blind_increase_interval"] = blind_increase_interval
     await producer.send_message(
-        "simulation_queue", { # send to the simulation_queue queue
-            "job_id": job_id,
-            "username": user.username,
-            "users_list": users_list,
-            "num_rounds": num_rounds,
-            "type": SimulationMessageType.RUN_USER.value, # set the SimulationMessageType to RUN_USER
-        }
+        "simulation_queue", message
     )
+    logger.info(f"Sent message to simulation_queue: {message}")
     await producer.close()
 
     return SimulationQueuedResponse(job_id=job_id, message="Simulation started for specified users")
