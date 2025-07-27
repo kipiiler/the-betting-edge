@@ -45,4 +45,7 @@ class Settings(BaseSettings):
 
     SAFE_EXEC_TIMEOUT: int = 60 * 60 *2 # 2 hours
 
+    # Tournament 2025
+    TOURNAMENT_2025_TAG: str = "tournament_2025"
+
 settings = Settings()
