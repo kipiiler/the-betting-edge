@@ -1,8 +1,8 @@
-from fastapi import APIRouter, status, HTTPException
+from fastapi import APIRouter, status, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 from sqlalchemy import func
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from datetime import datetime
 
 from app.models.game import GameLog
@@ -40,6 +40,17 @@ class JobGamesResponse(BaseModel):
     message: str
     job_id: str
     games: List[JobGameInfo]
+
+class PaginatedJobGamesResponse(BaseModel):
+    """Response model for paginated games related to a job."""
+    message: str
+    job_id: str
+    games: List[JobGameInfo]
+    total_count: int
+    page: int
+    page_size: int
+    has_next: bool
+    has_previous: bool
 
 class JobIdWithPlayers(BaseModel):
     """Response model for job ID with its players and creation time."""
@@ -149,8 +160,13 @@ def get_job_games(job_id: str):
     Fetches all game IDs that are related to a specific job.
     """
     with Session(engine) as session:
-        # Find all game logs related to the job
-        game_logs = session.exec(select(GameLog).where(GameLog.job_id == job_id)).all()
+        # Optimized: Use database-side sorting and only select needed fields
+        # Also combine the public check in the same query
+        game_logs = session.exec(
+            select(GameLog.id, GameLog.game_uuid, GameLog.is_public)
+            .where(GameLog.job_id == job_id)
+            .order_by(GameLog.game_uuid)
+        ).all()
         
         if not game_logs:
             raise HTTPException(
@@ -158,13 +174,9 @@ def get_job_games(job_id: str):
                 detail=f"No games found for job ID '{job_id}'."
             )
         
-        # check whether game ID is public
-        public_check = session.exec(
-                select(func.bool_and(GameLog.is_public))
-                .where(GameLog.job_id == job_id)
-            ).first()
-        
-        if not public_check:
+        # Check if all games are public (optimized)
+        all_public = all(log.is_public for log in game_logs)
+        if not all_public:
             raise HTTPException(status_code=403, detail="This job is private and cannot be accessed.")
         
         # Extract game info (id and game_uuid)
@@ -180,6 +192,80 @@ def get_job_games(job_id: str):
             message=f"Found {len(games)} games for job {job_id}.",
             job_id=job_id,
             games=games
+        )
+
+@router.get(
+    "/job/{job_id}/games/paginated",
+    summary="Retrieve paginated game IDs related to a specific job",
+    response_model=PaginatedJobGamesResponse,
+    status_code=status.HTTP_200_OK,
+    responses={404: {"model": ErrorResponse},
+               403: {"model": ErrorResponse}},
+)
+def get_job_games_paginated(
+    job_id: str,
+    page: int = Query(1, ge=1, description="Page number (1-based)"),
+    page_size: int = Query(100, ge=1, le=1000, description="Number of games per page")
+):
+    """
+    Fetches paginated game IDs that are related to a specific job.
+    Use this endpoint for jobs with many games (500+) to avoid memory issues.
+    """
+    with Session(engine) as session:
+        # Get total count first
+        total_count = session.exec(
+            select(func.count(GameLog.id))
+            .where(GameLog.job_id == job_id)
+        ).one()
+        
+        if total_count == 0:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No games found for job ID '{job_id}'."
+            )
+        
+        # Check if all games are public (using a sample)
+        sample_logs = session.exec(
+            select(GameLog.is_public)
+            .where(GameLog.job_id == job_id)
+            .limit(10)
+        ).all()
+        
+        if not all(sample_logs):
+            raise HTTPException(status_code=403, detail="This job is private and cannot be accessed.")
+        
+        # Calculate pagination
+        offset = (page - 1) * page_size
+        has_next = offset + page_size < total_count
+        has_previous = page > 1
+        
+        # Get paginated game logs
+        game_logs = session.exec(
+            select(GameLog.id, GameLog.game_uuid)
+            .where(GameLog.job_id == job_id)
+            .order_by(GameLog.game_uuid)
+            .offset(offset)
+            .limit(page_size)
+        ).all()
+        
+        # Extract game info
+        games = [
+            JobGameInfo(
+                game_id=str(game_log.id),
+                game_uuid=game_log.game_uuid or ""
+            )
+            for game_log in game_logs
+        ]
+        
+        return PaginatedJobGamesResponse(
+            message=f"Found {len(games)} games for job {job_id} (page {page} of {(total_count + page_size - 1) // page_size}).",
+            job_id=job_id,
+            games=games,
+            total_count=total_count,
+            page=page,
+            page_size=page_size,
+            has_next=has_next,
+            has_previous=has_previous
         )
 
 @router.get(
@@ -329,27 +415,22 @@ def get_user_performance_for_job(job_id: str):
     Output: {user: [finalDelta, ...]}
     """
     with Session(engine) as session:
-        # Get all game logs for this job, sorted by game_uuid (as int if possible)
-        game_logs = session.exec(select(GameLog).where(GameLog.job_id == job_id)).all()
+        # Optimized: Use database-side sorting and only select needed fields
+        # Also combine the public check in the same query
+        game_logs = session.exec(
+            select(GameLog.game_uuid, GameLog.game_data, GameLog.is_public)
+            .where(GameLog.job_id == job_id)
+            .order_by(GameLog.game_uuid)
+        ).all()
+        
         if not game_logs:
             raise HTTPException(status_code=404, detail=f"No games found for job ID '{job_id}'.")
         
-        # check whether game ID is public
-        public_check = session.exec(
-                select(func.bool_and(GameLog.is_public))
-                .where(GameLog.job_id == job_id)
-            ).first()
-        
-        if not public_check:
+        # Check if all games are public (optimized)
+        all_public = all(log.is_public for log in game_logs)
+        if not all_public:
             raise HTTPException(status_code=403, detail="This job is private and cannot be accessed.")
         
-        # Sort by game_uuid as int if possible, else as string
-        def parse_game_uuid(g):
-            try:
-                return int(g.game_uuid)
-            except Exception:
-                return g.game_uuid
-        game_logs.sort(key=parse_game_uuid)
         # Build user -> [finalDelta, ...] map
         user_performance = {}
         for log in game_logs:
