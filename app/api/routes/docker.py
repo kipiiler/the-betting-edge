@@ -29,6 +29,14 @@ class ErrorResponse(BaseModel):
     error: str
     status_code: int = Field(status.HTTP_400_BAD_REQUEST, example=400)
 
+class GameLogResponse(BaseModel):
+    """Response model for game log content."""
+    port: int
+    container_name: str
+    log_content: str
+    success: bool
+    message: str
+
 @router.get("/pool/status")
 async def get_pool_status():
     """Get the current status of the shared Docker container pool."""
@@ -142,3 +150,60 @@ async def get_detailed_pool_status():
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to get detailed pool status: {str(e)}")
+
+@router.get("/game-log/{port}", 
+            response_model=GameLogResponse,
+            status_code=status.HTTP_200_OK,
+            responses={
+                404: {"model": ErrorResponse},
+                500: {"model": ErrorResponse},
+            })
+async def get_game_log_by_port(port: int, user: User = Depends(require_admin)):
+    """Get the game log content from a game server container running on the specified port."""
+    try:
+        pool_manager = SharedDockerPoolManager()
+        docker_service = pool_manager.docker_service
+        
+        # Get container name for the port
+        container_name = docker_service.get_game_server_container_name(port)
+        
+        # Check if container exists
+        container = docker_service._get_container(container_name)
+        if not container:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Game server container on port {port} not found"
+            )
+        
+        # Read the game log
+        log_content = docker_service.get_log_file_content(container_name, "/app/output/game.log")
+        
+        # Check if log content indicates an error
+        if log_content.startswith("Container") and "not found" in log_content:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Game server container on port {port} not found"
+            )
+        
+        if log_content.startswith("Failed to read") or log_content.startswith("Error reading"):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to read game log from container: {log_content}"
+            )
+        
+        return GameLogResponse(
+            port=port,
+            container_name=container_name,
+            log_content=log_content,
+            success=True,
+            message=f"Successfully retrieved game log from container {container_name}"
+        )
+        
+    except HTTPException:
+        # Re-raise HTTP exceptions as-is
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get game log: {str(e)}"
+        )
