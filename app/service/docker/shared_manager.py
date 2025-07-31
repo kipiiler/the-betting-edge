@@ -292,10 +292,10 @@ class SharedDockerPoolManager:
             port = self.docker_service.generate_random_port()
             container_name = self.docker_service.get_game_server_container_name(port)
             
-            # Start the container
-            success = self.docker_service.start_game_server(port, sim=self.sim_mode)
+            # Create the container without starting the game server process
+            success = self.docker_service.create_idle_game_server(port)
             if not success:
-                logger.error(f"Failed to start game server on port {port}")
+                logger.error(f"Failed to create idle game server on port {port}")
                 self.docker_service.release_port(port)
                 return False
             
@@ -314,7 +314,7 @@ class SharedDockerPoolManager:
                 json.dumps(pooled_container.to_dict())
             )
             
-            logger.info(f"Added container {container_name} (port {port}) to shared pool")
+            logger.info(f"Added idle container {container_name} (port {port}) to shared pool")
             return True
             
         except Exception as e:

@@ -182,6 +182,35 @@ class DockerService:
         except Exception as e:
             logger.error(f"Failed to start game server: {str(e)}")
             return False
+
+    def create_idle_game_server(self, port: int) -> bool:
+        """Create a game server container without starting the game server process."""
+        container_name = self.get_game_server_container_name(port)
+        try:
+            container = self._start_container(
+                settings.GAME_ENGINE_IMAGE,
+                ports={f"{port}/tcp": port},
+                name=container_name,
+                environment={
+                    "PORT": str(port),
+                    "DOCKER_HOST": settings.DOCKER_SOCKET,
+                },
+            )
+
+            if not container:
+                return False
+            
+            self.connect_container_to_network(settings.GAME_NETWORK_NAME, container_name)
+
+            # Ensure output directory exists and has proper permissions
+            container.exec_run("mkdir -p /app/output")
+            container.exec_run("chmod 755 /app/output")
+
+            logger.info(f"Idle game server container created on port {port}.")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to create idle game server: {str(e)}")
+            return False
         
     def stop_and_remove_container(self, container_name: str) -> bool:
         """Stop and remove a container by name."""
