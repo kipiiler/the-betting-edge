@@ -1,7 +1,7 @@
 from fastapi import APIRouter, status, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
-from sqlalchemy import func
+from sqlalchemy import func, cast, Integer
 from typing import Any, Dict, List, Optional
 from datetime import datetime
 
@@ -165,7 +165,7 @@ def get_job_games(job_id: str):
         game_logs = session.exec(
             select(GameLog.id, GameLog.game_uuid, GameLog.is_public)
             .where(GameLog.job_id == job_id)
-            .order_by(GameLog.game_uuid)
+            .order_by(cast(GameLog.game_uuid, Integer))
         ).all()
         
         if not game_logs:
@@ -243,7 +243,7 @@ def get_job_games_paginated(
         game_logs = session.exec(
             select(GameLog.id, GameLog.game_uuid)
             .where(GameLog.job_id == job_id)
-            .order_by(GameLog.game_uuid)
+            .order_by(cast(GameLog.game_uuid, Integer))
             .offset(offset)
             .limit(page_size)
         ).all()
@@ -420,7 +420,7 @@ def get_user_performance_for_job(job_id: str):
         game_logs = session.exec(
             select(GameLog.game_uuid, GameLog.game_data, GameLog.is_public)
             .where(GameLog.job_id == job_id)
-            .order_by(GameLog.game_uuid)
+            .order_by(cast(GameLog.game_uuid, Integer))
         ).all()
         
         if not game_logs:
