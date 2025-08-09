@@ -6,9 +6,11 @@ from sqlmodel import Column, DateTime, Relationship, SQLModel, Field
 from sqlalchemy.sql import func
 from sqlalchemy import Enum
 
+
 if TYPE_CHECKING:
     from app.models.user import User
     from app.models.game import GameLog
+    from app.models.batch_llm import BatchLLMQueue
 
 class JobStatus(str, PyEnum):
     """
@@ -23,6 +25,7 @@ class JobType(str, PyEnum):
     SIM_USER = "sim_user"
     SIM_ADMIN = "sim_admin"
     SCALING = "scaling"
+    LLM_BATCH_RUN = "llm_batch_run"
 
 class Job(SQLModel, table=True):
     """
@@ -45,4 +48,5 @@ class Job(SQLModel, table=True):
 
     user: Optional["User"] = Relationship(back_populates="jobs")
     game_logs: List["GameLog"] = Relationship(back_populates="job")
+    batch_llm_queue: Optional["BatchLLMQueue"] = Relationship(back_populates="job")
     tournaments_2025_added: bool = Field(default=False)

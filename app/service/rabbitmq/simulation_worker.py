@@ -14,11 +14,11 @@ import tarfile
 from sqlmodel import Session
 from app.config.setting import settings
 from app.models.game import GameStatus, GameLog
-from app.models.job import Job, JobStatus
+from app.models.job import Job, JobStatus, JobType
 from app.models.rabbit_message import SimulationMessageType
 from app.models.submission import Submission
 from app.models.leaderboard import LeaderBoard
-from app.service.docker.main import DockerService
+from app.models.batch_llm import BatchLLMQueue
 from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.base_worker import MQBaseWorker
 from app.service.db.supabase import SupabaseBucketService
@@ -48,6 +48,32 @@ class SimulationWorker(MQBaseWorker):
         self.docker_pool_manager = SharedDockerPoolManager()
         self.worker_id = f"sim_worker_{name}"
         self.sim_mode = True
+        self.llm_batch_check_interval = 30  # Check every 30 seconds
+
+    async def check_llm_batch_jobs(self):
+        """Check for jobs with LLM_BATCH_RUN tag and log the count."""
+        try:
+            with Session(engine) as session:
+                # Query for jobs with LLM_BATCH_RUN tag
+                statement = select(Job).where(Job.tag == JobType.LLM_BATCH_RUN)
+                jobs = session.exec(statement).all()
+                
+                total_count = len(jobs)
+                
+                # Count by status
+                status_counts = {}
+                for job in jobs:
+                    status = job.status.value if job.status else "Unknown"
+                    status_counts[status] = status_counts.get(status, 0) + 1
+                
+                # Log the results
+                logger.info(f"LLM_BATCH_RUN jobs status check - Total: {total_count}")
+                if total_count > 0:
+                    status_summary = ", ".join([f"{status}: {count}" for status, count in status_counts.items()])
+                    logger.info(f"LLM_BATCH_RUN jobs breakdown - {status_summary}")
+                
+        except Exception as e:
+            logger.error(f"Error checking LLM batch jobs: {e}")
 
     async def process_message(self, data: dict):
         """

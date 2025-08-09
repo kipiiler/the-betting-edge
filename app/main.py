@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI):
     
     # Initialize Docker pool
     try:
-        docker_pool = initialize_docker_pool()
+        # docker_pool = initialize_docker_pool()
         print("Docker pool initialized")
     except Exception as e:
         print(f"Failed to initialize Docker pool: {e}")
@@ -49,7 +49,7 @@ async def lifespan(app: FastAPI):
     
     # Shutdown Docker pool
     try:
-        shutdown_docker_pool()
+        # shutdown_docker_pool()
         print("Docker pool shutdown complete")
     except Exception as e:
         print(f"Error during Docker pool shutdown: {e}")
