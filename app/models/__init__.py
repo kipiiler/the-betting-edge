@@ -5,6 +5,7 @@ from .job import Job, JobStatus
 from .submission import Submission
 from .leaderboard import LeaderBoard
 from .rabbit_message import SimulationMessageType
+from .batch_llm import BatchLLMQueue
 
 # Export all models
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
     "JobStatus", 
     "Submission",
     "LeaderBoard",
-    "SimulationMessageType"
+    "SimulationMessageType",
+    "BatchLLMQueue"
 ]

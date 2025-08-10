@@ -61,3 +61,88 @@ class RedisService:
         except RedisError as e:
             print(f"Redis remove error for key '{key}': {e}")
             return False
+
+    def store_tarstream(self, username: str, tarstream_bytes: bytes, expire=None):
+        """
+        Store a tarstream (containing player.py and requirements.txt) in Redis cache.
+        Replaces any existing cache for the given username.
+        
+        Args:
+            username (str): The username to use as cache key
+            tarstream_bytes (bytes): The tarstream bytes (created using create_tar_from_files)
+            expire (int, optional): Expiration time in seconds
+        
+        Returns:
+            bool: True if stored successfully, False otherwise
+        """
+        try:
+            # Store in Redis with username as key
+            cache_key = f"tarstream:{username}"
+            
+            if expire:
+                self.client.setex(cache_key, expire, tarstream_bytes)
+            else:
+                self.client.set(cache_key, tarstream_bytes)
+            
+            return True
+            
+        except Exception as e:
+            print(f"Redis store_tarstream error for username '{username}': {e}")
+            return False
+
+    def get_tarstream(self, username: str):
+        """
+        Retrieve the cached tarstream for a given username.
+        
+        Args:
+            username (str): The username to retrieve cache for
+            
+        Returns:
+            bytes: The tarstream bytes if found, None otherwise
+        """
+        try:
+            cache_key = f"tarstream:{username}"
+            tarstream_bytes = self.client.get(cache_key)
+            
+            if tarstream_bytes is None:
+                return None
+
+            # Redis decode_responses=True converts bytes to string, so we need to handle this
+            if isinstance(tarstream_bytes, str):
+                # If it's a string, it was decoded - we need the raw bytes
+                # Re-fetch without decode_responses
+                raw_client = redis.Redis(
+                    host=self.client.connection_pool.connection_kwargs['host'],
+                    port=self.client.connection_pool.connection_kwargs['port'],
+                    db=self.client.connection_pool.connection_kwargs['db'],
+                    decode_responses=False
+                )
+                tarstream_bytes = raw_client.get(cache_key)
+            
+            return tarstream_bytes
+            
+        except RedisError as e:
+            print(f"Redis get_tarstream error for username '{username}': {e}")
+            return None
+
+    def flush_all_tarstreams(self):
+        """
+        Remove all cached tarstreams from Redis.
+        
+        Returns:
+            int: Number of tarstream keys deleted
+        """
+        try:
+            # Find all tarstream keys
+            tarstream_keys = self.client.keys("tarstream:*")
+            
+            if not tarstream_keys:
+                return 0
+                
+            # Delete all tarstream keys
+            deleted_count = self.client.delete(*tarstream_keys)
+            return deleted_count
+            
+        except RedisError as e:
+            print(f"Redis flush_all_tarstreams error: {e}")
+            return 0

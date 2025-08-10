@@ -14,16 +14,18 @@ import tarfile
 from sqlmodel import Session
 from app.config.setting import settings
 from app.models.game import GameStatus, GameLog
-from app.models.job import Job, JobStatus
+from app.models.job import Job, JobStatus, JobType
 from app.models.rabbit_message import SimulationMessageType
 from app.models.submission import Submission
 from app.models.leaderboard import LeaderBoard
-from app.service.docker.main import DockerService
+from app.models.batch_llm import BatchLLMQueue
 from app.service.docker.shared_manager import SharedDockerPoolManager
 from app.service.rabbitmq.base_worker import MQBaseWorker
 from app.service.db.supabase import SupabaseBucketService
+from app.service.cache.redis import RedisService
 from sqlmodel import select
 from typing import Tuple
+import time
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
@@ -48,6 +50,329 @@ class SimulationWorker(MQBaseWorker):
         self.docker_pool_manager = SharedDockerPoolManager()
         self.worker_id = f"sim_worker_{name}"
         self.sim_mode = True
+        self.llm_batch_check_interval = 10  # Check every 10 seconds
+        self.redis_service = RedisService()
+        self.redis_client = self.redis_service.client
+        
+        # LLM batch lock configuration
+        self.LLM_BATCH_LOCK_KEY = "llm_batch_queue:lock"
+        self.LLM_BATCH_LOCK_TIMEOUT = 5  # seconds
+
+    def _acquire_llm_batch_lock(self, timeout: int = None):
+        """Acquire a distributed lock for LLM batch operations."""
+        if timeout is None:
+            timeout = self.LLM_BATCH_LOCK_TIMEOUT
+            
+        class LLMBatchLock:
+            def __init__(self, redis_client, key, timeout, worker_id):
+                self.redis_client = redis_client
+                self.key = key
+                self.timeout = timeout
+                self.worker_id = worker_id
+                self.acquired = False
+                
+            def __enter__(self):
+                end_time = time.time() + self.timeout
+                while time.time() < end_time:
+                    if self.redis_client.set(self.key, self.worker_id, ex=self.timeout, nx=True):
+                        self.acquired = True
+                        logger.debug(f"Acquired LLM batch lock for {self.worker_id}")
+                        return self
+                    time.sleep(0.1)
+                raise Exception(f"Failed to acquire LLM batch lock {self.key} within {self.timeout} seconds")
+                
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                if self.acquired:
+                    try:
+                        # Only delete if we still own the lock (check value matches our worker_id)
+                        current_owner = self.redis_client.get(self.key)
+                        if current_owner:
+                            # Handle both bytes and string responses from Redis
+                            if isinstance(current_owner, bytes):
+                                current_owner_str = current_owner.decode()
+                            else:
+                                current_owner_str = current_owner
+                            
+                            if current_owner_str == self.worker_id:
+                                self.redis_client.delete(self.key)
+                                logger.debug(f"Released LLM batch lock for {self.worker_id}")
+                    except Exception as e:
+                        logger.error(f"Error releasing LLM batch lock {self.key}: {e}")
+        
+        return LLMBatchLock(self.redis_client, self.LLM_BATCH_LOCK_KEY, timeout, self.worker_id)
+
+    async def check_llm_batch_jobs(self):
+        """Process pending LLM_BATCH_RUN jobs using distributed lock."""
+        max_retries = 3
+        retry_delay = 2  # seconds
+        
+        for attempt in range(max_retries):
+            try:
+                # Try to acquire the lock
+                with self._acquire_llm_batch_lock():
+                    logger.debug(f"Acquired LLM batch lock for processing jobs (attempt {attempt + 1})")
+                    
+                    with Session(engine) as session:
+                        # Find the first pending job with LLM_BATCH_RUN tag
+                        statement = select(Job).where(
+                            Job.tag == JobType.LLM_BATCH_RUN,
+                            Job.status == JobStatus.PENDING
+                        ).limit(1)
+                        pending_job = session.exec(statement).first()
+                        
+                        if not pending_job:
+                            # Log summary of all LLM batch jobs for monitoring
+                            all_jobs_statement = select(Job).where(Job.tag == JobType.LLM_BATCH_RUN)
+                            all_jobs = session.exec(all_jobs_statement).all()
+                            
+                            if all_jobs:
+                                status_counts = {}
+                                for job in all_jobs:
+                                    status = job.status.value if job.status else "Unknown"
+                                    status_counts[status] = status_counts.get(status, 0) + 1
+                                
+                                status_summary = ", ".join([f"{status}: {count}" for status, count in status_counts.items()])
+                                logger.info(f"LLM_BATCH_RUN jobs - Total: {len(all_jobs)}, {status_summary} - No pending jobs to process")
+                            else:
+                                logger.info("No LLM_BATCH_RUN jobs found")
+                            return
+                        
+                        # Find the corresponding BatchLLMQueue record
+                        batch_record = session.exec(
+                            select(BatchLLMQueue).where(BatchLLMQueue.job_id == pending_job.id)
+                        ).first()
+                        
+                        if not batch_record:
+                            logger.error(f"No BatchLLMQueue record found for job {pending_job.id}")
+                            # Mark job as failed
+                            pending_job.status = JobStatus.FAILED
+                            pending_job.error_message = "No BatchLLMQueue record found"
+                            session.add(pending_job)
+                            session.commit()
+                            return
+                        
+                        # Update job status to running and release lock
+                        pending_job.status = JobStatus.RUNNING
+                        session.add(pending_job)
+                        session.commit()
+                        session.refresh(pending_job)
+                        
+                        job_id = pending_job.id
+                        users_list = batch_record.users_to_run
+                        
+                        logger.info(f"Processing LLM batch job {job_id} for users {users_list}")
+                    
+                    # Lock is released here, now process the job
+                    await self._process_llm_batch_job(job_id, users_list)
+                    return
+                    
+            except Exception as e:
+                if "Failed to acquire" in str(e):
+                    logger.debug(f"Could not acquire LLM batch lock (attempt {attempt + 1}/{max_retries}): {e}")
+                    if attempt < max_retries - 1:  # Don't sleep on the last attempt
+                        await asyncio.sleep(retry_delay)
+                    continue
+                else:
+                    logger.error(f"Error processing LLM batch jobs (attempt {attempt + 1}/{max_retries}): {e}")
+                    if attempt < max_retries - 1:
+                        await asyncio.sleep(retry_delay)
+        
+        logger.warning(f"Failed to process LLM batch jobs after {max_retries} attempts - lock may be held by another worker")
+
+    async def _process_llm_batch_job(self, job_id: str, users_list: list):
+        """Process a LLM batch job by running a simulation game with multiple users."""
+        try:
+            logger.info(f"Starting LLM batch simulation for job {job_id}, users: {users_list}")
+            
+            # Check if scaling is in progress
+            if self.docker_pool_manager.redis_client.exists(self.docker_pool_manager.SCALING_LOCK_KEY):
+                logger.info("Scaling in progress, marking job as failed")
+                await self._update_job_failed(job_id, "Scaling in progress, cannot process job")
+                return
+            
+            # Get users' tarstreams from Redis cache
+            users_file = {}  # store users -> tarstream
+            try:
+                for username in users_list:
+                    tarstream_bytes = self.redis_service.get_tarstream(username)
+                    if tarstream_bytes is None:
+                        raise Exception(f"No cached tarstream found for user {username}")
+                    
+                    # Convert bytes to BytesIO for use in container
+                    users_file[username] = io.BytesIO(tarstream_bytes)
+                    logger.info(f"Successfully retrieved cached tarstream for user {username}")
+                        
+            except Exception as e:
+                logger.error(f"Failed to get cached tarstreams: {e}")
+                await self._update_job_failed(job_id, f"Failed to get cached tarstreams: {str(e)}")
+                return
+            
+            # Acquire container from pool
+            logger.info("Acquiring container from pool...")
+            port = self.docker_pool_manager.acquire_container(self.worker_id)
+            
+            if port is None:
+                logger.error("No containers available in pool")
+                await self._update_job_failed(job_id, "No containers available in pool")
+                return
+            
+            logger.info(f"Successfully acquired container on port {port}")
+            
+            try:
+                # Get container name and start game server
+                game_server_name = self.docker_pool_manager.docker_service.get_game_server_container_name(port)
+                
+                # Start the game on the acquired container (6 rounds simulation)
+                logger.info("Starting game on acquired container...")
+                exec_command = f"python main.py --port={port} --sim --players={len(users_list)} --sim-rounds=1000 --log-file=/app/output/game.log"
+                container = self.docker_pool_manager.docker_service._get_container(game_server_name)
+                if container:
+                    result = container.exec_run(exec_command, detach=True)
+                    logger.info(f"Game started on container {game_server_name} for 6 rounds with {len(users_list)} players: {result}")
+                else:
+                    raise Exception("Container not found after acquisition")
+                
+                containers = []
+                container_to_user = {}
+                
+                # Create container for each user
+                try:
+                    for username in users_list:
+                        formatted_username = self.docker_pool_manager.docker_service.format_username(username)
+                        user_bot_container_name = f"client_container_{port}_{formatted_username}"
+                        logger.info(f"Starting user container: {user_bot_container_name}")
+                        
+                        # Store the container name
+                        containers.append(user_bot_container_name)
+                        container_to_user[user_bot_container_name] = username
+                        
+                        user_container = self.docker_pool_manager.docker_service.client.containers.run(
+                            image=settings.RUNNER_IMAGE,
+                            detach=True,
+                            name=user_bot_container_name,
+                            mem_limit="100m",
+                        )
+                        
+                        await asyncio.sleep(2)
+                        
+                        if not self._check_container_health(user_bot_container_name):
+                            raise Exception("User container failed to start properly")
+                        
+                        # Get user's tarstream and upload files
+                        tarstream_clone = clone_bytes(users_file[username])
+                        user_container.put_archive("/app", tarstream_clone)
+                        
+                        # Connect to network
+                        self.docker_pool_manager.docker_service.connect_container_to_network(
+                            settings.GAME_NETWORK_NAME, user_bot_container_name
+                        )
+                        
+                        # Install packages
+                        logger.info("Installing Python packages...")
+                        out = self.docker_pool_manager.docker_service.install_python_package(user_bot_container_name)
+                        if "error" in out.lower():
+                            raise Exception(f"Package installation failed: {out}")
+                        
+                        logger.info("Package installation successful")
+                        
+                        # Execute the player bot
+                        exec_command = f"python main.py --host={game_server_name} --port={port} -s True"
+                        logger.info(f"Executing user bot: {exec_command}")
+                        user_container.exec_run(exec_command, detach=True)
+                
+                except Exception as e:
+                    logger.error(f"User container setup failed: {e}")
+                    await self._update_job_failed(job_id, f"User container setup failed: {str(e)}")
+                    return
+                
+                # Monitor game progress
+                start_time = datetime.datetime.now()
+                end_time = start_time + datetime.timedelta(seconds=settings.GAME_RUN_TIMEOUT)
+                game_completed = False
+                error = False
+                
+                logger.info("Running LLM batch simulation...")
+                check_count = 0
+                
+                while datetime.datetime.now() < end_time:
+                    try:
+                        check_count += 1
+                        logger.info(f"Checking game container status (attempt {check_count})...")
+                        
+                        # Check if all containers are still healthy
+                        if not self._check_container_health(game_server_name):
+                            raise Exception("Game server container died")
+                        
+                        stat = self.docker_pool_manager.docker_service.check_game_container_status(port, sim=True)
+                        logger.info(f"Game status: {stat}")
+                        
+                        if stat == GameStatus.COMPLETED:
+                            logger.info(f"LLM batch job {job_id}: Game completed.")
+                            
+                            # Save game logs first
+                            try:
+                                success, message = self.save_simulation_logs_from_container(game_server_name, port, job_id, users_list)
+                                if success:
+                                    logger.info(f"LLM batch job {job_id} successfully saved game logs: {message}")
+                                else:
+                                    logger.warning(f"LLM batch job {job_id} failed to save game logs: {message}")
+                            except Exception as e:
+                                logger.error(f"Error saving game logs for LLM batch job {job_id}: {e}")
+                            
+                            # Collect scores from all player containers
+                            player_scores = {}
+                            docker_service = self.docker_pool_manager.docker_service
+                            
+                            for username in users_list:
+                                formatted_username = self.docker_pool_manager.docker_service.format_username(username)
+                                user_bot_container_name = f"client_container_{port}_{formatted_username}"
+                                try:
+                                    score = docker_service.get_client_score(user_bot_container_name)
+                                    player_scores[username] = score
+                                    logger.info(f"Score for {username}: {score}")
+                                except Exception as e:
+                                    logger.warning(f"Failed to get score for {username}: {e}")
+                                    player_scores[username] = 0
+                            
+                            # Convert to JSON string for storage
+                            result_data = json.dumps(player_scores)
+                            logger.info(f"Final player scores: {player_scores}")
+                            
+                            await self._update_job_status(job_id, JobStatus.FINISHED, result_data=result_data)
+                            
+                            game_completed = True
+                            break
+                            
+                        elif stat == GameStatus.NON_EXISTENT:
+                            raise Exception("Game server status check failed")
+                        
+                        await asyncio.sleep(5)  # Check every 5 seconds
+                        
+                    except Exception as e:
+                        logger.error(f"Error during LLM batch game execution: {e}")
+                        await self._update_job_failed(job_id, str(e))
+                        game_completed = False
+                        error = True
+                        break
+                
+                if not game_completed and not error:
+                    logger.error("LLM batch game run timed out.")
+                    await self._update_job_failed(job_id, "Game run timed out.")
+                
+                # Cleanup containers
+                logger.info("Cleaning up containers...")
+                self._cleanup_containers(containers)
+                
+            finally:
+                # Always release container back to pool
+                self.docker_pool_manager.release_container(port, self.worker_id)
+                logger.info(f"Released container on port {port} back to pool")
+            
+            logger.info(f"LLM batch simulation task {job_id} completed.")
+            
+        except Exception as e:
+            logger.error(f"Failed to process LLM batch job {job_id}: {e}")
+            await self._update_job_failed(job_id, str(e))
 
     async def process_message(self, data: dict):
         """
