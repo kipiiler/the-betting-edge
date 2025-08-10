@@ -264,7 +264,7 @@ async def list_batches(
                     "users_to_run": batch_entry.users_to_run
                 })
                 batches[batch_id]["total_jobs"] += 1
-                batches[batch_id]["job_statuses"][job.status] = batches[batch_id]["job_statuses"].get(job.status, 0) + 1
+                batches[batch_id]["job_statuses"][job.status.upper()] = batches[batch_id]["job_statuses"].get(job.status.upper(), 0) + 1
         
         return {
             "message": f"Found {len(batches)} batches",
