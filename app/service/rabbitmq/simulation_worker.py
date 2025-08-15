@@ -367,8 +367,8 @@ class SimulationWorker(MQBaseWorker):
             finally:
                 # Always release container back to pool
                 # randomize a sleep time between 1 and 3 seconds
-                sleep_time = random.randint(1, 3)
-                await asyncio.sleep(sleep_time)
+                # sleep_time = random.randint(1, 3)
+                # await asyncio.sleep(sleep_time)
 
                 self.docker_pool_manager.release_container(port, self.worker_id)
                 logger.info(f"Released container on port {port} back to pool")
