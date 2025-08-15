@@ -3,6 +3,7 @@ import base64
 import datetime
 import io
 import json
+import random
 from types import SimpleNamespace
 import uuid
 import logging
@@ -365,6 +366,10 @@ class SimulationWorker(MQBaseWorker):
                 
             finally:
                 # Always release container back to pool
+                # randomize a sleep time between 1 and 3 seconds
+                sleep_time = random.randint(1, 3)
+                await asyncio.sleep(sleep_time)
+
                 self.docker_pool_manager.release_container(port, self.worker_id)
                 logger.info(f"Released container on port {port} back to pool")
             
@@ -449,7 +454,7 @@ class SimulationWorker(MQBaseWorker):
     async def _ensure_channel_ready(self) -> bool:
         """Ensure channel is ready for use, reconnect if necessary."""
         max_retries = 3
-        retry_delay = 2
+        retry_delay = 1
         
         for attempt in range(max_retries):
             try:
@@ -505,7 +510,7 @@ class SimulationWorker(MQBaseWorker):
             # Wait before retry (except on last attempt)
             if attempt < max_retries - 1:
                 await asyncio.sleep(retry_delay)
-                retry_delay *= 2  # Exponential backoff
+                retry_delay *= 1.5  # Exponential backoff
         
         logger.error(f"Failed to establish channel after {max_retries} attempts")
         return False
@@ -915,8 +920,6 @@ class SimulationWorker(MQBaseWorker):
                     name=user_bot_container_name,
                     mem_limit="100m",
                 )
-                
-                await asyncio.sleep(2)
                 
                 if not self._check_container_health(user_bot_container_name):
                     raise Exception("User container failed to start properly")
