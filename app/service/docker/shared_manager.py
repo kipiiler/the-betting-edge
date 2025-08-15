@@ -322,7 +322,7 @@ class SharedDockerPoolManager:
             return False
 
     def acquire_container(self, worker_id: str, timeout: int = None) -> Optional[int]:
-        """Acquire a container from the shared pool."""
+        """Acquire a container from the shared pool using atomic operations."""
         if timeout is None:
             timeout = settings.DOCKER_CONTAINER_ACQUISITION_TIMEOUT
         
@@ -331,43 +331,76 @@ class SharedDockerPoolManager:
         
         while time.time() - start_time < timeout and retries < settings.DOCKER_POOL_MAX_RETRIES:
             try:
+                # Use Redis transaction to ensure atomic acquisition
+                with self.redis_client.pipeline() as pipe:
+                    while True:
+                        try:
+                            # Watch the pool key for changes
+                            pipe.watch(self.POOL_KEY)
+                            
+                            # Get available containers
+                            pool_data = pipe.hgetall(self.POOL_KEY)
+                            
+                            if not pool_data:
+                                # No containers available - check if we should create one
+                                pipe.unwatch()
+                                break
+                            
+                            # Get the first available container
+                            port_str, container_data = next(iter(pool_data.items()))
+                            port = int(port_str)
+                            container_dict = json.loads(container_data)
+                            pooled_container = PooledContainer.from_dict(container_dict)
+                            
+                            # Start transaction
+                            pipe.multi()
+                            
+                            # Remove from pool and add to active in one atomic operation
+                            pipe.hdel(self.POOL_KEY, port_str)
+                            pipe.hset(
+                                self.ACTIVE_KEY,
+                                str(port),
+                                json.dumps({
+                                    'port': pooled_container.port,
+                                    'container_name': pooled_container.container_name,
+                                    'state': ContainerState.ACQUIRED.value,
+                                    'acquired_at': time.time(),
+                                    'acquired_by': worker_id,
+                                    'created_by': pooled_container.created_by
+                                })
+                            )
+                            
+                            # Execute transaction
+                            results = pipe.execute()
+                            
+                            # Check if transaction succeeded
+                            if results[0] == 1:  # hdel succeeded
+                                logger.info(f"Container {pooled_container.container_name} (port {port}) "
+                                          f"acquired by worker {worker_id}")
+                                return port
+                            else:
+                                # Transaction failed, retry
+                                logger.debug(f"Transaction failed for port {port}, retrying...")
+                                continue
+                                
+                        except redis.WatchError:
+                            # Pool was modified by another worker, retry
+                            logger.debug("Pool modified during transaction, retrying...")
+                            continue
+                        
+                        except Exception as e:
+                            pipe.unwatch()
+                            logger.error(f"Error in transaction: {e}")
+                            break
+                
+                # If we get here, no containers were available or transaction failed
+                # Check if we should create new containers
                 with self._acquire_lock():
-                    # Get available containers
-                    pool_data = self.redis_client.hgetall(self.POOL_KEY)
-                    
-                    if pool_data:
-                        # Get the first available container
-                        port_str, container_data = next(iter(pool_data.items()))
-                        port = int(port_str)
-                        container_dict = json.loads(container_data)
-                        pooled_container = PooledContainer.from_dict(container_dict)
-                        
-                        # Move from pool to active
-                        self.redis_client.hdel(self.POOL_KEY, port_str)
-                        
-                        # Update container state
-                        pooled_container.state = ContainerState.ACQUIRED
-                        pooled_container.acquired_at = time.time()
-                        pooled_container.acquired_by = worker_id
-                        
-                        # Add to active containers
-                        self.redis_client.hset(
-                            self.ACTIVE_KEY,
-                            str(port),
-                            json.dumps(pooled_container.to_dict())
-                        )
-                        
-                        logger.info(f"Container {pooled_container.container_name} (port {port}) "
-                                  f"acquired by worker {worker_id}")
-                        return port
-                    
-                    # No containers available - check if we should create one or wait
                     pool_containers = self._get_pool_containers()
                     active_containers = self._get_active_containers()
                     total_containers = len(pool_containers) + len(active_containers)
                     
                     # Only create new containers if we have fewer than the target pool size
-                    # This prevents creating containers when all are just temporarily busy
                     if total_containers < settings.DOCKER_POOL_SIZE:
                         logger.info(f"Pool has {total_containers} containers, target is {settings.DOCKER_POOL_SIZE}, creating new container")
                         if self._add_container_to_pool():
