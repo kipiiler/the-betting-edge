@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     VERIFIED_TOKEN_TTL: int = 30*60
     # Docker Pool Management Settings
     DOCKER_POOL_SIZE: int = 7  # Number of idle game server containers to maintain
-    DOCKER_POOL_MONITOR_INTERVAL: int = 30  # Seconds between pool health checks
+    DOCKER_POOL_MONITOR_INTERVAL: int = 60*60*24  # Seconds between pool health checks
     DOCKER_CONTAINER_ACQUISITION_TIMEOUT: int = 30  # Seconds to wait for available container
     DOCKER_POOL_MAX_RETRIES: int = 3  # Max retries when no containers available
     SCALE_DOCKER_MAX_RETRIES: int = 3
