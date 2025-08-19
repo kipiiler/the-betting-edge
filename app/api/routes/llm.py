@@ -7,7 +7,7 @@ import json
 from typing import List
 import uuid
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlmodel import Session
 
 from app.api.routes.admin import get_session
@@ -311,6 +311,60 @@ async def get_batch_arena_status(
         ],
     }
 
+@router.get("/game-log/{game_log_id}/batch-order")
+async def get_batch_order_for_game_log(
+    game_log_id: str,
+    # admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    """
+    Given a game log id, if it's part of a batch, return the batch order where
+    batches are ordered by their earliest creation time (oldest = 1).
+    """
+    # Find the game log
+    game_log = session.exec(select(GameLog).where(GameLog.id == game_log_id)).scalars().first()
+    if not game_log:
+        raise HTTPException(status_code=404, detail=f"Game log '{game_log_id}' not found")
+
+    if not game_log.job_id:
+        raise HTTPException(status_code=404, detail="Game log is not associated with any job/batch")
+
+    # Find the batch item for this job
+    batch_entry = session.exec(
+        select(BatchLLMQueue).where(BatchLLMQueue.job_id == game_log.job_id)
+    ).scalars().first()
+
+    if not batch_entry or not batch_entry.batch_id:
+        raise HTTPException(status_code=404, detail="Game log does not belong to any batch")
+
+    batch_id = batch_entry.batch_id
+
+    # Compute batch order by earliest created_at of each batch_id
+    rows = session.exec(
+        select(
+            BatchLLMQueue.batch_id,
+            func.min(BatchLLMQueue.created_at).label("first_created")
+        )
+        .where(BatchLLMQueue.batch_id != None)
+        .group_by(BatchLLMQueue.batch_id)
+        .order_by(func.min(BatchLLMQueue.created_at).asc())
+    ).all()
+
+    # Extract ordered batch_ids
+    ordered_batch_ids = [row[0] for row in rows]
+
+    try:
+        order_index = ordered_batch_ids.index(batch_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Batch not found in ordering set")
+
+    return {
+        "game_log_id": game_log_id,
+        "batch_id": batch_id,
+        "batch_order": order_index + 1,
+        "total_batches": len(ordered_batch_ids),
+    }
+
 @router.post("/process-batch/{batch_id}")
 async def process_batch_to_leaderboard(
     batch_id: str,
@@ -346,12 +400,11 @@ async def process_batch_to_leaderboard(
             jobs_skipped.append({"job_id": None, "reason": "Missing job_id on batch entry"})
             continue
 
-        job = session.exec(select(Job).where(Job.id == batch_entry.job_id)).first()
+        job = session.exec(select(Job).where(Job.id == batch_entry.job_id)).scalars().first()
         if not job:
             jobs_skipped.append({"job_id": batch_entry.job_id, "reason": "Job not found"})
             continue
 
-        job = job[0]
         
         print(f"DEBUG - job: {job}")
         if job.tag != JobType.LLM_BATCH_RUN:
@@ -402,10 +455,9 @@ async def process_batch_to_leaderboard(
             select(LeaderBoard).where(
                 (LeaderBoard.username == username) & (LeaderBoard.tag == settings.LLM_AREAN_TAG)
             )
-        ).first()
+        ).scalars().first()
 
         if entry:
-            entry = entry[0]
             entry.score += total_score
             session.add(entry)
             updated.append(username)
@@ -464,13 +516,12 @@ async def delete_batch_from_leaderboard(
             jobs_skipped.append({"job_id": None, "reason": "Missing job_id on batch entry"})
             continue
 
-        job = session.exec(select(Job).where(Job.id == batch_entry.job_id)).first()
+        job = session.exec(select(Job).where(Job.id == batch_entry.job_id)).scalars().first()
         if not job:
             jobs_skipped.append({"job_id": batch_entry.job_id, "reason": "Job not found"})
             continue
 
-        job = job[0]
-
+ 
         if job.tag != JobType.LLM_BATCH_RUN:
             jobs_skipped.append({"job_id": job.id, "reason": "Job is not LLM_BATCH_RUN"})
             continue
@@ -511,10 +562,9 @@ async def delete_batch_from_leaderboard(
             select(LeaderBoard).where(
                 (LeaderBoard.username == username) & (LeaderBoard.tag == settings.LLM_AREAN_TAG)
             )
-        ).first()
+        ).scalars().first()
 
         if entry:
-            entry = entry[0]
             entry.score -= total_score
             session.add(entry)
             updated.append(username)
