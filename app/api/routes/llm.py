@@ -3,6 +3,7 @@ from itertools import combinations
 import io
 import os
 from types import SimpleNamespace
+import json
 from typing import List
 import uuid
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,10 +16,12 @@ from app.models.batch_llm import BatchLLMQueue
 from app.models.game import GameLog
 from app.models.job import Job, JobStatus, JobType
 from app.models.submission import Submission
+from app.models.leaderboard import LeaderBoard
 from app.models.user import User
 from app.service.cache.redis import RedisService
 from app.service.db.postgres import engine
 from app.service.db.supabase import SupabaseBucketService
+from app.config.setting import settings
 from app.utils.file import create_tar_from_files
 
 # Get supabase bucket
@@ -146,7 +149,7 @@ async def delete_batch(
         # Find all BatchLLMQueue entries with this batch_id
         batch_entries = session.exec(
             select(BatchLLMQueue).where(BatchLLMQueue.batch_id == batch_id)
-        ).all()
+        ).scalars().all()
         
         print(f"DEBUG - Found {len(batch_entries)} batch entries")
         
@@ -158,8 +161,7 @@ async def delete_batch(
         deleted_batch_entries : List[BatchLLMQueue] = []
         
         # For each batch entry, delete related data in proper order
-        for container in batch_entries:
-            batch_entry = container[0]
+        for batch_entry in batch_entries:
             print(f"DEBUG - batch_entry: {batch_entry}")
             print(f"DEBUG - Processing batch entry: {batch_entry.id}, job_id: {batch_entry.job_id}")
             
@@ -273,3 +275,263 @@ async def list_batches(
         
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to list batches: {e}") from e
+
+
+@router.get("/batch/{batch_id}/arena-status")
+async def get_batch_arena_status(
+    batch_id: str,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    """
+    Get whether all batch entries in the given batch are marked as added to the LLM arena,
+    and the per-entry status list.
+    """
+    batch_entries = session.exec(
+        select(BatchLLMQueue).where(BatchLLMQueue.batch_id == batch_id)
+    ).scalars().all()
+
+    if not batch_entries:
+        raise HTTPException(status_code=404, detail=f"Batch with id {batch_id} not found")
+
+    all_added = all(be.is_llm_arena_added for be in batch_entries)
+    any_added = any(be.is_llm_arena_added for be in batch_entries)
+
+    return {
+        "batch_id": batch_id,
+        "all_added": all_added,
+        "any_added": any_added,
+        "entries": [
+            {
+                "batch_entry_id": be.id,
+                "job_id": be.job_id,
+                "is_llm_arena_added": be.is_llm_arena_added,
+            }
+            for be in batch_entries
+        ],
+    }
+
+@router.post("/process-batch/{batch_id}")
+async def process_batch_to_leaderboard(
+    batch_id: str,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    """
+    Aggregate all finished LLM batch jobs in the given batch and add results to the leaderboard
+    using the tag "LLM". Mirrors the tournament processing logic.
+
+    Notes:
+    - This operation is additive; calling it multiple times will continue to add scores.
+    - Only users that exist in the system are considered; unknown users are skipped.
+    - Jobs without result_data are skipped.
+    """
+    # Fetch all batch entries for the given batch_id
+    batch_entries = session.exec(
+        select(BatchLLMQueue).where(BatchLLMQueue.batch_id == batch_id)
+    ).scalars().all()
+
+    if not batch_entries:
+        raise HTTPException(status_code=404, detail=f"Batch with id {batch_id} not found")
+
+    # Aggregate scores across all jobs in the batch
+    aggregated_scores = {}
+    jobs_processed = []
+    jobs_skipped = []
+
+    for batch_entry in batch_entries:
+        print(f"DEBUG - batch_entry: {batch_entry}")
+
+        if not batch_entry.job_id:
+            jobs_skipped.append({"job_id": None, "reason": "Missing job_id on batch entry"})
+            continue
+
+        job = session.exec(select(Job).where(Job.id == batch_entry.job_id)).first()
+        if not job:
+            jobs_skipped.append({"job_id": batch_entry.job_id, "reason": "Job not found"})
+            continue
+
+        job = job[0]
+        
+        print(f"DEBUG - job: {job}")
+        if job.tag != JobType.LLM_BATCH_RUN:
+            jobs_skipped.append({"job_id": job.id, "reason": "Job is not LLM_BATCH_RUN"})
+            continue
+
+        if not job.result_data:
+            jobs_skipped.append({"job_id": job.id, "reason": "Job result_data is empty"})
+            continue
+
+        # Parse result_data which should be a JSON mapping of {username: score}
+        try:
+            result = json.loads(job.result_data) if isinstance(job.result_data, str) else job.result_data
+            if not isinstance(result, dict):
+                jobs_skipped.append({"job_id": job.id, "reason": "Invalid result_data format (not a dict)"})
+                continue
+        except Exception as e:
+            jobs_skipped.append({"job_id": job.id, "reason": f"Invalid result_data JSON: {e}"})
+            continue
+
+        for username, score in result.items():
+            try:
+                numeric_score = int(score)
+            except Exception:
+                # Try to coerce to float then int if possible
+                try:
+                    numeric_score = int(float(score))
+                except Exception:
+                    continue
+
+            aggregated_scores[username] = aggregated_scores.get(username, 0) + numeric_score
+
+        jobs_processed.append(job.id)
+
+    # Apply aggregated scores to leaderboard with tag "LLM_AREAN_TAG"
+    updated = []
+    created = []
+    skipped_users = []
+
+    for username, total_score in aggregated_scores.items():
+        # Ensure user exists
+        user_obj = session.exec(select(User).where(User.username == username)).first()
+        if not user_obj:
+            skipped_users.append(username)
+            continue
+
+        entry = session.exec(
+            select(LeaderBoard).where(
+                (LeaderBoard.username == username) & (LeaderBoard.tag == settings.LLM_AREAN_TAG)
+            )
+        ).first()
+
+        if entry:
+            entry = entry[0]
+            entry.score += total_score
+            session.add(entry)
+            updated.append(username)
+        else:
+            new_entry = LeaderBoard(
+                username=username,
+                score=total_score,
+                tag=settings.LLM_AREAN_TAG,
+            )
+            session.add(new_entry)
+            created.append(username)
+
+    # Mark all batch entries as added
+    for batch_entry in batch_entries:
+        batch_entry.is_llm_arena_added = True
+        session.add(batch_entry)
+    session.commit()
+
+    return {
+        "message": "Processed LLM leaderboard for batch.",
+        "batch_id": batch_id,
+        "jobs_processed": jobs_processed,
+        "jobs_skipped": jobs_skipped,
+        "updated": updated,
+        "created": created,
+        "skipped_users": skipped_users,
+    }
+
+
+@router.post("/delete-batch-leaderboard/{batch_id}")
+async def delete_batch_from_leaderboard(
+    batch_id: str,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    """
+    Remove scores contributed by all finished LLM batch jobs in the given batch from the leaderboard
+    for the tag "LLM_AREAN_TAG".
+    """
+    # Fetch all batch entries for the given batch_id
+    batch_entries = session.exec(
+        select(BatchLLMQueue).where(BatchLLMQueue.batch_id == batch_id)
+    ).scalars().all()
+
+    if not batch_entries:
+        raise HTTPException(status_code=404, detail=f"Batch with id {batch_id} not found")
+
+    # Aggregate scores across all jobs in the batch
+    aggregated_scores = {}
+    jobs_processed = []
+    jobs_skipped = []
+
+    for batch_entry in batch_entries:
+
+        if not batch_entry.job_id:
+            jobs_skipped.append({"job_id": None, "reason": "Missing job_id on batch entry"})
+            continue
+
+        job = session.exec(select(Job).where(Job.id == batch_entry.job_id)).first()
+        if not job:
+            jobs_skipped.append({"job_id": batch_entry.job_id, "reason": "Job not found"})
+            continue
+
+        job = job[0]
+
+        if job.tag != JobType.LLM_BATCH_RUN:
+            jobs_skipped.append({"job_id": job.id, "reason": "Job is not LLM_BATCH_RUN"})
+            continue
+
+        if not job.result_data:
+            jobs_skipped.append({"job_id": job.id, "reason": "Job result_data is empty"})
+            continue
+
+        # Parse result_data which should be a JSON mapping of {username: score}
+        try:
+            result = json.loads(job.result_data) if isinstance(job.result_data, str) else job.result_data
+            if not isinstance(result, dict):
+                jobs_skipped.append({"job_id": job.id, "reason": "Invalid result_data format (not a dict)"})
+                continue
+        except Exception as e:
+            jobs_skipped.append({"job_id": job.id, "reason": f"Invalid result_data JSON: {e}"})
+            continue
+
+        for username, score in result.items():
+            try:
+                numeric_score = int(score)
+            except Exception:
+                try:
+                    numeric_score = int(float(score))
+                except Exception:
+                    continue
+
+            aggregated_scores[username] = aggregated_scores.get(username, 0) + numeric_score
+
+        jobs_processed.append(job.id)
+
+    # Apply aggregated scores to leaderboard with tag "LLM_AREAN_TAG" by subtracting
+    updated = []
+    skipped_users = []
+
+    for username, total_score in aggregated_scores.items():
+        entry = session.exec(
+            select(LeaderBoard).where(
+                (LeaderBoard.username == username) & (LeaderBoard.tag == settings.LLM_AREAN_TAG)
+            )
+        ).first()
+
+        if entry:
+            entry = entry[0]
+            entry.score -= total_score
+            session.add(entry)
+            updated.append(username)
+        else:
+            skipped_users.append(username)
+
+    # Mark all batch entries as not added
+    for batch_entry in batch_entries:
+        batch_entry.is_llm_arena_added = False
+        session.add(batch_entry)
+    session.commit()
+
+    return {
+        "message": "Deleted LLM leaderboard scores for batch.",
+        "batch_id": batch_id,
+        "jobs_processed": jobs_processed,
+        "jobs_skipped": jobs_skipped,
+        "updated": updated,
+        "skipped_users": skipped_users,
+    }

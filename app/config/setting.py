@@ -48,4 +48,7 @@ class Settings(BaseSettings):
     # Tournament 2025
     TOURNAMENT_2025_TAG: str = "tournament_2025"
 
+    # LLM
+    LLM_AREAN_TAG: str = "llm_arena"
+
 settings = Settings()

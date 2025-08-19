@@ -1,7 +1,7 @@
 import enum
 import uuid
 from sqlmodel import Field, SQLModel, Relationship
-from sqlalchemy import Column, DateTime
+from sqlalchemy import Column, DateTime, Boolean, false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
 from datetime import datetime
@@ -27,4 +27,8 @@ class BatchLLMQueue(SQLModel, table=True):
     last_updated: Optional[datetime] = Field(
         default=None, 
         sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+    is_llm_arena_added: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default=false())
     )
