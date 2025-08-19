@@ -312,7 +312,7 @@ class SimulationWorker(MQBaseWorker):
                             
                             # Save game logs first
                             try:
-                                success, message = self.save_simulation_logs_from_container(game_server_name, port, job_id, users_list)
+                                success, message = self.save_simulation_logs_from_container(game_server_name, port, job_id, users_list, save_as_public=True)
                                 if success:
                                     logger.info(f"LLM batch job {job_id} successfully saved game logs: {message}")
                                 else:
@@ -997,7 +997,7 @@ class SimulationWorker(MQBaseWorker):
                     # Get result of all the users
                     logger.info(f"Job {job_id}: Game completed. Retrieving log file from {game_server_name}...")
 
-                    success, message = self.save_simulation_logs_from_container(game_server_name, port, job_id, users_list)
+                    success, message = self.save_simulation_logs_from_container(game_server_name, port, job_id, users_list, save_as_public=False)
 
                     if success:
                         logger.info(f"Job {job_id} successfully saved game logs: {message}")
@@ -1053,7 +1053,7 @@ class SimulationWorker(MQBaseWorker):
         
         logger.info(f"Simulation task {data['job_id']} completed.")
 
-    def save_simulation_logs_from_container(self, container_name: str, port: int, job_id: str, users_list: list) -> Tuple[bool, str]:
+    def save_simulation_logs_from_container(self, container_name: str, port: int, job_id: str, users_list: list, save_as_public: bool = False) -> Tuple[bool, str]:
         """
         Retrieves an aggregated simulation log file from a container and saves each game log into the db.
         """
@@ -1142,7 +1142,7 @@ class SimulationWorker(MQBaseWorker):
                         logger.warning(f"Game log {game_uuid_obj} already exists. Skipping.")
                         continue
             
-                    new_log = GameLog(id=game_uuid_obj, game_uuid=game_uuid_str, game_data=game_data, job_id=job_id)
+                    new_log = GameLog(id=game_uuid_obj, game_uuid=game_uuid_str, game_data=game_data, job_id=job_id, is_public=save_as_public)
                     session.add(new_log)
                     saved_uuids.append(str(game_uuid_obj))
 
