@@ -64,6 +64,16 @@ class AllJobIdsResponse(BaseModel):
     message: str
     jobs: List[JobIdWithPlayers]
 
+class PaginatedAllJobIdsResponse(BaseModel):
+    """Paginated response model for job IDs in game logs."""
+    message: str
+    jobs: List[JobIdWithPlayers]
+    total_count: int
+    page: int
+    page_size: int
+    has_next: bool
+    has_previous: bool
+
 class ErrorResponse(BaseModel):
     """Standard error response model."""
     error: str
@@ -80,11 +90,14 @@ async def live_status():
 @router.get(
     "/job-ids",
     summary="Retrieve all unique job IDs from game logs with their players and creation times",
-    response_model=AllJobIdsResponse,
+    response_model=PaginatedAllJobIdsResponse,
     status_code=status.HTTP_200_OK,
     responses={500: {"model": ErrorResponse}},
 )
-def get_all_job_ids():
+def get_all_job_ids(
+    page: int = Query(1, ge=1, description="Page number (1-based)"),
+    page_size: int = Query(100, ge=1, le=1000, description="Number of jobs per page")
+):
     """
     Fetches all unique job IDs from the game logs table along with their players and creation time.
     Since all games with the same job_id have the same players, we extract players from one game per job.
@@ -92,53 +105,62 @@ def get_all_job_ids():
     """
     with Session(engine) as session:
         try:
-            # Get all game logs
-            game_logs = session.exec(select(GameLog)).all()
-            
-            # Group games by job_id and extract players and earliest creation time for each job
-            job_id_to_info = {}
-            
-            for game_log in game_logs:
-                if game_log.job_id is None:
-                    continue
-                    
-                # If we haven't seen this job_id yet, extract players and set creation time
-                if game_log.job_id not in job_id_to_info:
-                    game_data = game_log.game_data
-                    players = []
-                    
-                    # Extract players from game data
-                    if "playerIdToUsername" in game_data:
-                        if isinstance(game_data["playerIdToUsername"], dict):
-                            players = list(game_data["playerIdToUsername"].values())
-                    
-                    job_id_to_info[game_log.job_id] = {
-                        "players": players,
-                        "first_game_created_at": game_log.created_at,
-                        "is_public": game_log.is_public
-                    }
-                else:
-                    # Update earliest creation time if this game was created earlier
-                    if game_log.created_at < job_id_to_info[game_log.job_id]["first_game_created_at"]:
-                        job_id_to_info[game_log.job_id]["first_game_created_at"] = game_log.created_at
-            
-            # Create response with job IDs, their players, and creation times
-            jobs = [
-                JobIdWithPlayers(
-                    job_id=job_id, 
-                    players=info["players"],
-                    first_game_created_at=info["first_game_created_at"],
-                    is_public=info["is_public"]
+            # Count distinct jobs for pagination
+            total_count = session.exec(
+                select(func.count(func.distinct(GameLog.job_id))).where(GameLog.job_id != None)
+            ).one()
+
+            if total_count == 0:
+                return PaginatedAllJobIdsResponse(
+                    message="No jobs found.", jobs=[], total_count=0, page=page, page_size=page_size, has_next=False, has_previous=False
                 )
-                for job_id, info in job_id_to_info.items()
-            ]
-            
-            # Sort by job_id for consistent ordering
-            jobs.sort(key=lambda x: x.job_id)
-            
-            return AllJobIdsResponse(
-                message=f"Retrieved {len(jobs)} unique job IDs with players and creation times successfully.",
-                jobs=jobs
+
+            offset = (page - 1) * page_size
+            has_next = offset + page_size < total_count
+            has_previous = page > 1
+
+            # Aggregate per job using DB, similar to get_public_job_ids but for all jobs
+            rows = session.exec(
+                select(
+                    GameLog.job_id,
+                    func.min(GameLog.created_at).label("first_game_created_at"),
+                    func.bool_and(GameLog.is_public).label("all_public")
+                )
+                .where(GameLog.job_id != None)
+                .group_by(GameLog.job_id)
+                .order_by(GameLog.job_id)
+                .offset(offset)
+                .limit(page_size)
+            ).all()
+
+            jobs: List[JobIdWithPlayers] = []
+            for job_id, first_game_created_at, all_public in rows:
+                # Fetch one log per job to extract players
+                log = session.exec(
+                    select(GameLog).where(GameLog.job_id == job_id).limit(1)
+                ).first()
+
+                players: List[str] = []
+                if log and "playerIdToUsername" in log.game_data and isinstance(log.game_data["playerIdToUsername"], dict):
+                    players = list(log.game_data["playerIdToUsername"].values())
+
+                jobs.append(
+                    JobIdWithPlayers(
+                        job_id=job_id,
+                        players=players,
+                        first_game_created_at=first_game_created_at,
+                        is_public=bool(all_public)
+                    )
+                )
+
+            return PaginatedAllJobIdsResponse(
+                message=f"Retrieved {len(jobs)} jobs (page {page}).",
+                jobs=jobs,
+                total_count=total_count,
+                page=page,
+                page_size=page_size,
+                has_next=has_next,
+                has_previous=has_previous
             )
             
         except Exception as e:
