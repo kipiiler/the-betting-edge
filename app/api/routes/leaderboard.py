@@ -60,7 +60,7 @@ def remove_leaderboard_entry(entry_id: str, user = Depends(require_user)):
         entry = session.get(LeaderBoard, entry_id)
         if not entry:
             raise HTTPException(status_code=404, detail="Leaderboard entry not found")
-        if entry.username != user.username:
+        if entry.username != user.username and not user.admin:
             raise HTTPException(status_code=403, detail="You can only remove your own entries")
         
         session.delete(entry)

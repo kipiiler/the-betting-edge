@@ -20,6 +20,7 @@ class LeaderBoard(SQLModel, table=True):
     user: Optional["User"] = Relationship(back_populates="leaderboard_entries")
 
 class LeaderBoardTopEntry(BaseModel):
+    id: str
     username: str
     score: int
     tag: Optional[str] = None
