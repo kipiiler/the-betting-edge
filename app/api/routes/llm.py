@@ -12,7 +12,7 @@ from sqlmodel import Session
 
 from app.api.routes.admin import get_session
 from app.middleware.auth import require_admin
-from app.models.batch_llm import BatchLLMQueue
+from app.models.batch_llm import BatchLLMQueue, BatchLLMMetadata
 from app.models.game import GameLog
 from app.models.job import Job, JobStatus, JobType
 from app.models.submission import Submission
@@ -585,3 +585,143 @@ async def delete_batch_from_leaderboard(
         "updated": updated,
         "skipped_users": skipped_users,
     }
+
+@router.post("/batch/{batch_id}/metadata")
+async def update_batch_metadata(
+    batch_id: str,
+    metadata: dict,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    """
+    Update or create metadata for a batch.
+    
+    Args:
+        batch_id: The batch_id to update metadata for
+        metadata: JSON object containing the metadata to store
+    
+    Returns:
+        Information about the metadata update/creation
+    """
+    print(f"DEBUG - Updating metadata for batch: {batch_id}")
+    
+    try:
+        # First, check if any BatchLLMQueue records exist with this batch_id
+        batch_entries = session.exec(
+            select(BatchLLMQueue).where(BatchLLMQueue.batch_id == batch_id)
+        ).scalars().all()
+        
+        if not batch_entries:
+            raise HTTPException(status_code=404, detail=f"Batch with id {batch_id} not found")
+        
+        print(f"DEBUG - Found {len(batch_entries)} batch entries for batch_id: {batch_id}")
+        
+        # Check if metadata record already exists for this batch_id
+        existing_metadata = session.exec(
+            select(BatchLLMMetadata).where(BatchLLMMetadata.batch_id == batch_id)
+        ).scalars().first()
+        
+        if existing_metadata:
+            # Update existing metadata
+            print(f"DEBUG - Updating existing metadata record: {existing_metadata.id}")
+            existing_metadata.batch_metadata = metadata
+            session.add(existing_metadata)
+            metadata_id = existing_metadata.id
+            action = "updated"
+        else:
+            # Create new metadata record
+            print(f"DEBUG - Creating new metadata record for batch_id: {batch_id}")
+            new_metadata = BatchLLMMetadata(
+                batch_id=batch_id,
+                batch_metadata=metadata
+            )
+            session.add(new_metadata)
+            session.flush()  # Flush to get the ID
+            metadata_id = new_metadata.id
+            action = "created"
+        
+        # Update all batch entries to reference the metadata record
+        updated_entries = 0
+        for batch_entry in batch_entries:
+            if batch_entry.metadata_id != metadata_id:
+                batch_entry.metadata_id = metadata_id
+                session.add(batch_entry)
+                updated_entries += 1
+        
+        print(f"DEBUG - Updated {updated_entries} batch entries to reference metadata")
+        
+        # Commit all changes
+        session.commit()
+        print(f"DEBUG - Successfully committed metadata changes")
+        
+        return {
+            "message": f"Successfully {action} metadata for batch {batch_id}",
+            "batch_id": batch_id,
+            "metadata_id": metadata_id,
+            "action": action,
+            "batch_entries_updated": updated_entries,
+            "total_batch_entries": len(batch_entries),
+            "metadata": metadata
+        }
+        
+    except HTTPException:
+        # Re-raise HTTP exceptions as-is
+        print(f"DEBUG - HTTPException occurred")
+        raise
+    except Exception as e:
+        print(f"DEBUG - Exception occurred: {e}")
+        print(f"DEBUG - Exception type: {type(e)}")
+        import traceback
+        print(f"DEBUG - Traceback: {traceback.format_exc()}")
+        session.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to update batch metadata: {str(e)}") from e
+
+@router.get("/batch/{batch_id}/metadata")
+async def get_batch_metadata(
+    batch_id: str,
+    admin_user: User = Depends(require_admin),
+    session: Session = Depends(get_session)
+):
+    """
+    Get metadata for a batch.
+    
+    Args:
+        batch_id: The batch_id to get metadata for
+    
+    Returns:
+        The metadata for the batch, or 404 if not found
+    """
+    print(f"DEBUG - Getting metadata for batch: {batch_id}")
+    
+    try:
+        # Check if metadata record exists for this batch_id
+        metadata_record = session.exec(
+            select(BatchLLMMetadata).where(BatchLLMMetadata.batch_id == batch_id)
+        ).scalars().first()
+        
+        if not metadata_record:
+            raise HTTPException(status_code=404, detail=f"Metadata for batch {batch_id} not found")
+        
+        # Get batch entries count for context
+        batch_entries_count = session.exec(
+            select(func.count(BatchLLMQueue.id)).where(BatchLLMQueue.batch_id == batch_id)
+        ).scalar()
+        
+        return {
+            "batch_id": batch_id,
+            "metadata_id": metadata_record.id,
+            "batch_metadata": metadata_record.batch_metadata,
+            "batch_entries_count": batch_entries_count,
+            "created_at": metadata_record.id  # Using ID as created timestamp proxy
+        }
+        
+    except HTTPException:
+        # Re-raise HTTP exceptions as-is
+        print(f"DEBUG - HTTPException occurred")
+        raise
+    except Exception as e:
+        print(f"DEBUG - Exception occurred: {e}")
+        print(f"DEBUG - Exception type: {type(e)}")
+        import traceback
+        print(f"DEBUG - Traceback: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail=f"Failed to get batch metadata: {str(e)}") from e
