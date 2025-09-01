@@ -64,8 +64,8 @@ class AllJobIdsResponse(BaseModel):
     message: str
     jobs: List[JobIdWithPlayers]
 
-class PaginatedAllJobIdsResponse(BaseModel):
-    """Paginated response model for job IDs in game logs."""
+class PaginatedJobIdsResponse(BaseModel):
+    """Response model for paginated job IDs in game logs."""
     message: str
     jobs: List[JobIdWithPlayers]
     total_count: int
@@ -419,6 +419,100 @@ def get_public_job_ids():
             return AllJobIdsResponse(
                 message=f"Retrieved {len(jobs)} public jobs successfully",
                 jobs=jobs
+            )
+
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Error retrieving public jobs: {str(e)}")
+
+@router.get(
+    "/public-job-ids/paginated",
+    summary="Retrieve paginated public job IDs (all logs are public) with players and creation time",
+    response_model=PaginatedJobIdsResponse,
+    status_code=status.HTTP_200_OK
+)
+def get_public_job_ids_paginated(
+    page: int = Query(1, ge=1, description="Page number (1-based)"),
+    page_size: int = Query(50, ge=1, le=1000, description="Number of jobs per page")
+):
+    """
+    Returns paginated job IDs where every log is public,
+    including players and first_game_created_at.
+    Use this endpoint for better performance when there are many public jobs.
+    """
+    with Session(engine) as session:
+        try:
+            # First, get the total count of public jobs
+            total_count_query = session.exec(
+                select(func.count(func.distinct(GameLog.job_id)))
+                .where(GameLog.job_id != None)
+                .where(
+                    GameLog.job_id.in_(
+                        select(GameLog.job_id)
+                        .where(GameLog.job_id != None)
+                        .group_by(GameLog.job_id)
+                        .having(func.bool_and(GameLog.is_public))
+                    )
+                )
+            ).one()
+
+            if total_count_query == 0:
+                return PaginatedJobIdsResponse(
+                    message="No public jobs found",
+                    jobs=[],
+                    total_count=0,
+                    page=page,
+                    page_size=page_size,
+                    has_next=False,
+                    has_previous=False
+                )
+
+            # Calculate pagination
+            offset = (page - 1) * page_size
+            has_next = offset + page_size < total_count_query
+            has_previous = page > 1
+
+            # Get paginated job IDs where all logs are public
+            rows = session.exec(
+                select(
+                    GameLog.job_id,
+                    func.min(GameLog.created_at).label("first_game_created_at")
+                )
+                .where(GameLog.job_id != None)
+                .group_by(GameLog.job_id)
+                .having(func.bool_and(GameLog.is_public))  # Only jobs where all logs are public
+                .order_by(func.min(GameLog.created_at).desc())  # Order by creation time, newest first
+                .offset(offset)
+                .limit(page_size)
+            ).all()
+
+            jobs = []
+            for job_id, first_game_created_at in rows:
+                # Get one log for this job to extract players
+                log = session.exec(
+                    select(GameLog).where(GameLog.job_id == job_id).limit(1)
+                ).first()
+
+                players = []
+                if log and "playerIdToUsername" in log.game_data and isinstance(log.game_data["playerIdToUsername"], dict):
+                    players = list(log.game_data["playerIdToUsername"].values())
+
+                jobs.append(JobIdWithPlayers(
+                    job_id=job_id,
+                    players=players,
+                    first_game_created_at=first_game_created_at,
+                    is_public=True 
+                ))
+
+            total_pages = (total_count_query + page_size - 1) // page_size
+
+            return PaginatedJobIdsResponse(
+                message=f"Retrieved {len(jobs)} public jobs (page {page} of {total_pages})",
+                jobs=jobs,
+                total_count=total_count_query,
+                page=page,
+                page_size=page_size,
+                has_next=has_next,
+                has_previous=has_previous
             )
 
         except Exception as e:
