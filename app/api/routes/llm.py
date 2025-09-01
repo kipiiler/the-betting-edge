@@ -458,13 +458,13 @@ async def process_batch_to_leaderboard(
         ).scalars().first()
 
         if entry:
-            entry.score += total_score
+            entry.score += (total_score / 1000)
             session.add(entry)
             updated.append(username)
         else:
             new_entry = LeaderBoard(
                 username=username,
-                score=total_score,
+                score=(total_score / 1000),
                 tag=settings.LLM_AREAN_TAG,
             )
             session.add(new_entry)
@@ -565,7 +565,7 @@ async def delete_batch_from_leaderboard(
         ).scalars().first()
 
         if entry:
-            entry.score -= total_score
+            entry.score -= (total_score / 1000)
             session.add(entry)
             updated.append(username)
         else:
