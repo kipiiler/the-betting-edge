@@ -679,7 +679,6 @@ async def update_batch_metadata(
 @router.get("/batch/{batch_id}/metadata")
 async def get_batch_metadata(
     batch_id: str,
-    admin_user: User = Depends(require_admin),
     session: Session = Depends(get_session)
 ):
     """

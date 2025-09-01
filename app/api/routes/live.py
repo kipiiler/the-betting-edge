@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime
 
 from app.models.game import GameLog
+from app.models.job import Job, JobType
+from app.models.batch_llm import BatchLLMQueue
 from app.service.db.postgres import engine
 
 router = APIRouter(prefix="/live", tags=["live"])
@@ -58,6 +60,7 @@ class JobIdWithPlayers(BaseModel):
     players: List[str]
     first_game_created_at: datetime
     is_public: bool
+    batch_id: Optional[str] = None  # Only present for LLM_BATCH_RUN jobs
 
 class AllJobIdsResponse(BaseModel):
     """Response model for all job IDs in game logs."""
@@ -496,11 +499,26 @@ def get_public_job_ids_paginated(
                 if log and "playerIdToUsername" in log.game_data and isinstance(log.game_data["playerIdToUsername"], dict):
                     players = list(log.game_data["playerIdToUsername"].values())
 
+                # Check if this is an LLM_BATCH_RUN job and get batch_id
+                batch_id = None
+                job = session.exec(
+                    select(Job).where(Job.id == job_id).limit(1)
+                ).first()
+                
+                if job and job.tag == JobType.LLM_BATCH_RUN:
+                    # Get batch_id from BatchLLMQueue
+                    batch_queue = session.exec(
+                        select(BatchLLMQueue).where(BatchLLMQueue.job_id == job_id).limit(1)
+                    ).first()
+                    if batch_queue:
+                        batch_id = batch_queue.batch_id
+
                 jobs.append(JobIdWithPlayers(
                     job_id=job_id,
                     players=players,
                     first_game_created_at=first_game_created_at,
-                    is_public=True 
+                    is_public=True,
+                    batch_id=batch_id
                 ))
 
             total_pages = (total_count_query + page_size - 1) // page_size
