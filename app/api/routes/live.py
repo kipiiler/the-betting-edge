@@ -90,7 +90,7 @@ async def live_status():
 @router.get(
     "/job-ids",
     summary="Retrieve all unique job IDs from game logs with their players and creation times",
-    response_model=PaginatedAllJobIdsResponse,
+    response_model=PaginatedJobIdsResponse,
     status_code=status.HTTP_200_OK,
     responses={500: {"model": ErrorResponse}},
 )
@@ -111,7 +111,7 @@ def get_all_job_ids(
             ).one()
 
             if total_count == 0:
-                return PaginatedAllJobIdsResponse(
+                return PaginatedJobIdsResponse(
                     message="No jobs found.", jobs=[], total_count=0, page=page, page_size=page_size, has_next=False, has_previous=False
                 )
 
@@ -153,7 +153,7 @@ def get_all_job_ids(
                     )
                 )
 
-            return PaginatedAllJobIdsResponse(
+            return PaginatedJobIdsResponse(
                 message=f"Retrieved {len(jobs)} jobs (page {page}).",
                 jobs=jobs,
                 total_count=total_count,
