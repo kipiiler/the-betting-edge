@@ -22,7 +22,7 @@ class BatchLLMQueue(SQLModel, table=True):
         default=None, 
         sa_column=Column(JSONB, nullable=True)
     )
-    batch_id: Optional[str] = Field(default=None, nullable=True)
+    batch_id: Optional[str] = Field(default=None, nullable=True, index=True)
     worker_id: Optional[str] = Field(default=None, nullable=True)
     last_updated: Optional[datetime] = Field(
         default=None, 
@@ -32,3 +32,17 @@ class BatchLLMQueue(SQLModel, table=True):
         default=False,
         sa_column=Column(Boolean, nullable=False, server_default=false())
     )
+    
+    # Foreign key to metadata
+    metadata_id: Optional[str] = Field(default=None, foreign_key="batch_llm_metadata.id", nullable=True, index=True)
+    
+    # Add relationship to metadata
+    batch_metadata: Optional["BatchLLMMetadata"] = Relationship(back_populates="batch_queues")
+
+class BatchLLMMetadata(SQLModel, table=True):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True, unique=True, nullable=False)
+    batch_id: str = Field(unique=True, nullable=False, index=True)  # Unique batch identifier
+    batch_metadata: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    
+    # Add relationship to multiple queue records
+    batch_queues: List["BatchLLMQueue"] = Relationship(back_populates="batch_metadata")
