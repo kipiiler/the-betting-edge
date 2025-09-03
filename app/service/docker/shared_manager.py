@@ -2,6 +2,8 @@ import json
 import time
 import threading
 import logging
+import asyncio
+import concurrent.futures
 from typing import Optional, Dict, List
 from dataclasses import dataclass, asdict
 from enum import Enum
@@ -184,14 +186,19 @@ class SharedDockerPoolManager:
             total_containers = len(pool_containers) + len(active_containers)
             
             if total_containers < settings.DOCKER_POOL_SIZE:
-                logger.info(f"Initializing shared pool. Current: {total_containers}, Target: {settings.DOCKER_POOL_SIZE}")
+                containers_needed = settings.DOCKER_POOL_SIZE - total_containers
+                logger.info(f"Initializing shared pool. Current: {total_containers}, Target: {settings.DOCKER_POOL_SIZE}, Creating: {containers_needed}")
                 
-                for _ in range(settings.DOCKER_POOL_SIZE - total_containers):
+                # Use parallel container creation for better performance
+                if containers_needed > 1:
+                    created_count = self._add_containers_to_pool_parallel(containers_needed)
+                    logger.info(f"Parallel initialization created {created_count} out of {containers_needed} containers")
+                else:
+                    # For single container, use the original method
                     if self._add_container_to_pool():
-                        logger.info("Added container to shared pool during initialization")
+                        logger.info("Added single container to shared pool during initialization")
                     else:
-                        logger.error("Failed to add container during initialization")
-                        break
+                        logger.error("Failed to add single container during initialization")
 
     def _acquire_lock(self, timeout: int = None):
         """Acquire a distributed lock for pool operations."""
@@ -320,6 +327,67 @@ class SharedDockerPoolManager:
         except Exception as e:
             logger.error(f"Error adding container to shared pool: {e}")
             return False
+
+    def _add_containers_to_pool_parallel(self, count: int) -> int:
+        """Add multiple containers to the shared pool in parallel."""
+        logger.info(f"Creating {count} containers in parallel...")
+        
+        def create_single_container():
+            """Create a single container and return success status."""
+            try:
+                port = self.docker_service.generate_random_port()
+                container_name = self.docker_service.get_game_server_container_name(port)
+                
+                # Create the container without starting the game server process
+                success = self.docker_service.create_idle_game_server(port)
+                if not success:
+                    logger.error(f"Failed to create idle game server on port {port}")
+                    self.docker_service.release_port(port)
+                    return None
+                
+                # Create pooled container object
+                pooled_container = PooledContainer(
+                    port=port,
+                    container_name=container_name,
+                    state=ContainerState.IDLE,
+                    created_by=f"worker_{threading.current_thread().ident}"
+                )
+                
+                return pooled_container
+                
+            except Exception as e:
+                logger.error(f"Error creating container: {e}")
+                return None
+        
+        # Use ThreadPoolExecutor for parallel container creation
+        successful_containers = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(count, 10)) as executor:
+            # Submit all container creation tasks
+            future_to_index = {executor.submit(create_single_container): i for i in range(count)}
+            
+            # Collect results as they complete
+            for future in concurrent.futures.as_completed(future_to_index):
+                try:
+                    result = future.result()
+                    if result is not None:
+                        successful_containers.append(result)
+                except Exception as e:
+                    logger.error(f"Container creation failed: {e}")
+        
+        # Add successful containers to Redis pool in batch
+        if successful_containers:
+            with self.redis_client.pipeline() as pipe:
+                for container in successful_containers:
+                    pipe.hset(
+                        self.POOL_KEY,
+                        str(container.port),
+                        json.dumps(container.to_dict())
+                    )
+                pipe.execute()
+            
+            logger.info(f"Successfully created {len(successful_containers)} containers in parallel")
+        
+        return len(successful_containers)
 
     def acquire_container(self, worker_id: str, timeout: int = None) -> Optional[int]:
         """Acquire a container from the shared pool using atomic operations."""
@@ -486,6 +554,50 @@ class SharedDockerPoolManager:
         except Exception as e:
             logger.error(f"Error removing container {pooled_container.container_name}: {e}")
 
+    def _remove_containers_from_pool_parallel(self, containers: List[PooledContainer]) -> int:
+        """Remove multiple containers from the pool in parallel."""
+        if not containers:
+            return 0
+            
+        logger.info(f"Removing {len(containers)} containers in parallel...")
+        
+        def remove_single_container(container: PooledContainer):
+            """Remove a single container and return success status."""
+            try:
+                self.docker_service.stop_and_remove_container(container.container_name)
+                self.docker_service.release_port(container.port)
+                logger.info(f"Removed container {container.container_name} from shared pool")
+                return True
+            except Exception as e:
+                logger.error(f"Error removing container {container.container_name}: {e}")
+                return False
+        
+        # Use ThreadPoolExecutor for parallel container removal
+        successful_removals = 0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(containers), 10)) as executor:
+            # Submit all container removal tasks
+            future_to_container = {executor.submit(remove_single_container, container): container for container in containers}
+            
+            # Collect results as they complete
+            for future in concurrent.futures.as_completed(future_to_container):
+                try:
+                    success = future.result()
+                    if success:
+                        successful_removals += 1
+                except Exception as e:
+                    logger.error(f"Container removal failed: {e}")
+        
+        # Remove from Redis in batch
+        if successful_removals > 0:
+            with self.redis_client.pipeline() as pipe:
+                for container in containers:
+                    pipe.hdel(self.POOL_KEY, str(container.port))
+                    pipe.hdel(self.ACTIVE_KEY, str(container.port))
+                pipe.execute()
+        
+        logger.info(f"Successfully removed {successful_removals} out of {len(containers)} containers in parallel")
+        return successful_removals
+
     def get_pool_status(self) -> Dict:
         """Get current status of the shared container pool."""
         try:
@@ -521,19 +633,22 @@ class SharedDockerPoolManager:
                     total_needed = settings.DOCKER_POOL_SIZE - len(pool_containers) - len(active_containers)
                     if total_needed > 0:
                         logger.info(f"Pool below target size, adding {total_needed} containers")
-                        for _ in range(total_needed):
+                        # Use parallel container creation for better performance
+                        if total_needed > 1:
+                            created_count = self._add_containers_to_pool_parallel(total_needed)
+                            logger.info(f"Parallel monitoring created {created_count} out of {total_needed} containers")
+                        else:
                             if not self._add_container_to_pool():
                                 logger.error("Failed to add container during monitoring")
-                                break
                     
                     # Prune excess containers
                     excess = len(pool_containers) - (settings.DOCKER_POOL_SIZE + 2)
                     if excess > 0:
                         logger.info(f"Pool has excess containers, removing {excess}")
-                        for i in range(excess):
-                            if pool_containers:
-                                container = pool_containers.pop()
-                                self._remove_container_from_pool(container)
+                        # Use parallel container removal for better performance
+                        containers_to_remove = pool_containers[:excess]
+                        removed_count = self._remove_containers_from_pool_parallel(containers_to_remove)
+                        logger.info(f"Parallel monitoring removed {removed_count} out of {excess} excess containers")
                     
                     # Check for stale acquired containers
                     current_time = time.time()
@@ -544,8 +659,9 @@ class SharedDockerPoolManager:
                             logger.warning(f"Container on port {container.port} appears to be stale, removing")
                             stale_containers.append(container)
                     
-                    for container in stale_containers:
-                        self._remove_container_from_pool(container)
+                    if stale_containers:
+                        removed_count = self._remove_containers_from_pool_parallel(stale_containers)
+                        logger.info(f"Parallel monitoring removed {removed_count} out of {len(stale_containers)} stale containers")
                 
                 time.sleep(settings.DOCKER_POOL_MONITOR_INTERVAL)
                 
@@ -563,9 +679,15 @@ class SharedDockerPoolManager:
                 # Clean up all containers
                 pool_containers = self._get_pool_containers()
                 active_containers = self._get_active_containers()
+                all_containers = pool_containers + active_containers
                 
-                for container in pool_containers + active_containers:
-                    self._remove_container_from_pool(container)
+                if all_containers:
+                    logger.info(f"Shutting down {len(all_containers)} containers in parallel...")
+                    # Use parallel container removal for faster shutdown
+                    removed_count = self._remove_containers_from_pool_parallel(all_containers)
+                    logger.info(f"Successfully removed {removed_count} out of {len(all_containers)} containers")
+                else:
+                    logger.info("No containers to remove during shutdown")
                 
                 # Clear Redis keys
                 self.redis_client.delete(self.POOL_KEY)
