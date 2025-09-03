@@ -1,4 +1,5 @@
 import asyncio
+import concurrent.futures
 from contextlib import asynccontextmanager
 import os
 from fastapi import FastAPI
@@ -37,20 +38,28 @@ async def lifespan(app: FastAPI):
     print("Supabase url: ", SUPABASE_URL)
     print("Supabase key: ", SUPABASE_KEY)
     
-    # Initialize Docker pool
+    # Initialize Docker pool asynchronously
     try:
-        docker_pool = initialize_docker_pool()
-        print("Docker pool initialized")
+        # Run Docker pool initialization in a thread pool to avoid blocking
+        with concurrent.futures.ThreadPoolExecutor() as executor:
+            docker_pool = await asyncio.get_event_loop().run_in_executor(
+                executor, initialize_docker_pool
+            )
+        print("Docker pool initialized with parallel operations")
     except Exception as e:
         print(f"Failed to initialize Docker pool: {e}")
         # Continue startup even if Docker pool fails
     
     yield
     
-    # Shutdown Docker pool
+    # Shutdown Docker pool asynchronously
     try:
-        shutdown_docker_pool()
-        print("Docker pool shutdown complete")
+        # Run Docker pool shutdown in a thread pool to avoid blocking
+        with concurrent.futures.ThreadPoolExecutor() as executor:
+            await asyncio.get_event_loop().run_in_executor(
+                executor, shutdown_docker_pool
+            )
+        print("Docker pool shutdown complete with parallel operations")
     except Exception as e:
         print(f"Error during Docker pool shutdown: {e}")
 
