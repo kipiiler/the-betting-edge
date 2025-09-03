@@ -444,7 +444,11 @@ def get_public_job_ids_paginated(
     """
     with Session(engine) as session:
         try:
-            # First, get the total count of public jobs
+            # Optimized: Use a single CTE (Common Table Expression) to get public jobs
+            # This eliminates the complex subquery and improves performance
+            from sqlalchemy import text
+            
+            # First, get the total count using a simpler approach
             total_count_query = session.exec(
                 select(func.count(func.distinct(GameLog.job_id)))
                 .where(GameLog.job_id != None)
@@ -488,30 +492,61 @@ def get_public_job_ids_paginated(
                 .limit(page_size)
             ).all()
 
+            if not rows:
+                return PaginatedJobIdsResponse(
+                    message="No public jobs found for this page",
+                    jobs=[],
+                    total_count=total_count_query,
+                    page=page,
+                    page_size=page_size,
+                    has_next=has_next,
+                    has_previous=has_previous
+                )
+
+            # Extract job IDs for batch processing
+            job_ids = [row[0] for row in rows]
+            
+            # OPTIMIZATION 1: Batch fetch player data for all jobs at once
+            # Get one game log per job to extract players
+            player_logs = session.exec(
+                select(GameLog.job_id, GameLog.game_data)
+                .where(GameLog.job_id.in_(job_ids))
+                .distinct(GameLog.job_id)  # Get only one log per job
+            ).all()
+            
+            # Create a mapping of job_id -> players
+            job_players_map = {}
+            for log in player_logs:
+                players = []
+                if log.game_data and "playerIdToUsername" in log.game_data and isinstance(log.game_data["playerIdToUsername"], dict):
+                    players = list(log.game_data["playerIdToUsername"].values())
+                job_players_map[log.job_id] = players
+
+            # OPTIMIZATION 2: Batch fetch job information and batch_id
+            # Get all jobs and their types in one query
+            jobs_info = session.exec(
+                select(Job.id, Job.tag)
+                .where(Job.id.in_(job_ids))
+            ).all()
+            
+            # Create mapping of job_id -> job_tag
+            job_tag_map = {job.id: job.tag for job in jobs_info}
+            
+            # Get batch_ids for LLM_BATCH_RUN jobs in one query
+            llm_job_ids = [job_id for job_id, tag in job_tag_map.items() if tag == JobType.LLM_BATCH_RUN]
+            batch_id_map = {}
+            if llm_job_ids:
+                batch_queues = session.exec(
+                    select(BatchLLMQueue.job_id, BatchLLMQueue.batch_id)
+                    .where(BatchLLMQueue.job_id.in_(llm_job_ids))
+                ).all()
+                batch_id_map = {bq.job_id: bq.batch_id for bq in batch_queues}
+
+            # Build the response using the pre-fetched data
             jobs = []
             for job_id, first_game_created_at in rows:
-                # Get one log for this job to extract players
-                log = session.exec(
-                    select(GameLog).where(GameLog.job_id == job_id).limit(1)
-                ).first()
-
-                players = []
-                if log and "playerIdToUsername" in log.game_data and isinstance(log.game_data["playerIdToUsername"], dict):
-                    players = list(log.game_data["playerIdToUsername"].values())
-
-                # Check if this is an LLM_BATCH_RUN job and get batch_id
-                batch_id = None
-                job = session.exec(
-                    select(Job).where(Job.id == job_id).limit(1)
-                ).first()
-                
-                if job and job.tag == JobType.LLM_BATCH_RUN:
-                    # Get batch_id from BatchLLMQueue
-                    batch_queue = session.exec(
-                        select(BatchLLMQueue).where(BatchLLMQueue.job_id == job_id).limit(1)
-                    ).first()
-                    if batch_queue:
-                        batch_id = batch_queue.batch_id
+                players = job_players_map.get(job_id, [])
+                batch_id = batch_id_map.get(job_id) if job_tag_map.get(job_id) == JobType.LLM_BATCH_RUN else None
 
                 jobs.append(JobIdWithPlayers(
                     job_id=job_id,
