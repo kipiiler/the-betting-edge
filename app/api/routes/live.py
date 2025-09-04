@@ -506,31 +506,37 @@ def get_public_job_ids_paginated(
             # Extract job IDs for batch processing
             job_ids = [row[0] for row in rows]
             
-            # OPTIMIZATION 1: Batch fetch player data for all jobs at once
-            # Get one game log per job to extract players
-            player_logs = session.exec(
-                select(GameLog.job_id, GameLog.game_data)
-                .where(GameLog.job_id.in_(job_ids))
-                .distinct(GameLog.job_id)  # Get only one log per job
-            ).all()
-            
-            # Create a mapping of job_id -> players
-            job_players_map = {}
-            for log in player_logs:
-                players = []
-                if log.game_data and "playerIdToUsername" in log.game_data and isinstance(log.game_data["playerIdToUsername"], dict):
-                    players = list(log.game_data["playerIdToUsername"].values())
-                job_players_map[log.job_id] = players
-
-            # OPTIMIZATION 2: Batch fetch job information and batch_id
-            # Get all jobs and their types in one query
+            # OPTIMIZATION 1: Batch fetch job information first
+            # Get all jobs and their types in one query, also fetch result_data for LLM_BATCH_RUN jobs
             jobs_info = session.exec(
-                select(Job.id, Job.tag)
+                select(Job.id, Job.tag, Job.result_data)
                 .where(Job.id.in_(job_ids))
             ).all()
             
-            # Create mapping of job_id -> job_tag
+            # Create mapping of job_id -> job_tag and job_id -> result_data
             job_tag_map = {job.id: job.tag for job in jobs_info}
+            job_result_map = {job.id: job.result_data for job in jobs_info}
+            
+            # OPTIMIZATION 2: Batch fetch player data for all jobs at once
+            # For LLM_BATCH_RUN jobs, we'll get players from Job.result_data
+            # For other jobs, we'll get players from GameLog.game_data
+            job_players_map = {}
+            
+            # First, handle LLM_BATCH_RUN jobs using result_data
+            for job_id in job_ids:
+                job_tag = job_tag_map.get(job_id)
+                if job_tag == JobType.LLM_BATCH_RUN:
+                    result_data = job_result_map.get(job_id)
+                    players = []
+                    if result_data:
+                        try:
+                            import json
+                            result_dict = json.loads(result_data)
+                            if isinstance(result_dict, dict):
+                                players = list(result_dict.keys())
+                        except (json.JSONDecodeError, TypeError):
+                            pass
+                    job_players_map[job_id] = players
             
             # Get batch_ids for LLM_BATCH_RUN jobs in one query
             llm_job_ids = [job_id for job_id, tag in job_tag_map.items() if tag == JobType.LLM_BATCH_RUN]
