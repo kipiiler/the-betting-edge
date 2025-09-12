@@ -30,6 +30,15 @@ bucket_service = SupabaseBucketService(SUPABASE_BUCKET)  # Your Supabase bucket 
 
 router = APIRouter(prefix="/llm", tags=["llm"])
 
+def _get_batch_game_count(session: Session, batch_id: str) -> int:
+    """Calculate total number of games played in a batch"""
+    return session.exec(
+        select(func.count(GameLog.id))
+        .join(Job, GameLog.job_id == Job.id)
+        .join(BatchLLMQueue, Job.id == BatchLLMQueue.job_id)
+        .where(BatchLLMQueue.batch_id == batch_id)
+    ).scalar() or 0
+
 @router.post("/batch-run")
 async def batch_run(
     user_ids: List[str],
@@ -388,6 +397,11 @@ async def process_batch_to_leaderboard(
     if not batch_entries:
         raise HTTPException(status_code=404, detail=f"Batch with id {batch_id} not found")
 
+    # Calculate total number of games played in this batch
+    total_games = _get_batch_game_count(session, batch_id)
+    if total_games == 0:
+        raise HTTPException(status_code=400, detail=f"No games found for batch {batch_id}. Cannot process leaderboard scores.")
+
     # Aggregate scores across all jobs in the batch
     aggregated_scores = {}
     jobs_processed = []
@@ -458,13 +472,13 @@ async def process_batch_to_leaderboard(
         ).scalars().first()
 
         if entry:
-            entry.score += (total_score / 1000)
+            entry.score += (total_score / total_games)
             session.add(entry)
             updated.append(username)
         else:
             new_entry = LeaderBoard(
                 username=username,
-                score=(total_score / 1000),
+                score=(total_score / total_games),
                 tag=settings.LLM_AREAN_TAG,
             )
             session.add(new_entry)
@@ -477,8 +491,9 @@ async def process_batch_to_leaderboard(
     session.commit()
 
     return {
-        "message": "Processed LLM leaderboard for batch.",
+        "message": f"Processed LLM leaderboard for batch. Total games: {total_games}",
         "batch_id": batch_id,
+        "total_games": total_games,
         "jobs_processed": jobs_processed,
         "jobs_skipped": jobs_skipped,
         "updated": updated,
@@ -504,6 +519,11 @@ async def delete_batch_from_leaderboard(
 
     if not batch_entries:
         raise HTTPException(status_code=404, detail=f"Batch with id {batch_id} not found")
+
+    # Calculate total number of games played in this batch
+    total_games = _get_batch_game_count(session, batch_id)
+    if total_games == 0:
+        raise HTTPException(status_code=400, detail=f"No games found for batch {batch_id}. Cannot process leaderboard scores.")
 
     # Aggregate scores across all jobs in the batch
     aggregated_scores = {}
@@ -565,7 +585,7 @@ async def delete_batch_from_leaderboard(
         ).scalars().first()
 
         if entry:
-            entry.score -= (total_score / 1000)
+            entry.score -= (total_score / total_games)
             session.add(entry)
             updated.append(username)
         else:
@@ -578,8 +598,9 @@ async def delete_batch_from_leaderboard(
     session.commit()
 
     return {
-        "message": "Deleted LLM leaderboard scores for batch.",
+        "message": f"Deleted LLM leaderboard scores for batch. Total games: {total_games}",
         "batch_id": batch_id,
+        "total_games": total_games,
         "jobs_processed": jobs_processed,
         "jobs_skipped": jobs_skipped,
         "updated": updated,
