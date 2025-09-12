@@ -33,8 +33,7 @@ router = APIRouter(prefix="/llm", tags=["llm"])
 def _get_batch_game_count(session: Session, batch_id: str) -> int:
     """Calculate total number of games played in a batch"""
     return session.exec(
-        select(func.count(GameLog.id))
-        .join(Job, GameLog.job_id == Job.id)
+        select(func.count(Job.id))
         .join(BatchLLMQueue, Job.id == BatchLLMQueue.job_id)
         .where(BatchLLMQueue.batch_id == batch_id)
     ).scalar() or 0
